@@ -35,7 +35,11 @@
 #  4. Curved cracks: CGAL leaves new vertices on the input's flat facets. Every inner vertex is
 #     moved onto a smooth surface (a quadric fitted by moving least squares) through the ORIGINAL
 #     vertices. On a flat crack this changes nothing.
-# Running CleanEdgeTris + IsosceliseEdgeTris afterwards leaves the mesh unchanged.
+#  5. IsosceliseEdgeTris: rim triangles exactly isosceles, thin triangles near the front tidied up.
+# A broken input mesh, or a pinched or folded front, or one with sharp (<45°) spikes, is tidied first with
+# CleanEdgeTris.
+# Apex points (2) are only inserted where they lie over the mesh and cannot fold it.
+# Running CleanEdgeTris + IsosceliseEdgeTris afterwards leaves the front unchanged.
 #
 # Notes for curved cracks:
 #  - "Distance from the front" in (3) is a straight-line distance. On a curved sheet that is
@@ -46,6 +50,27 @@
 function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false)
 
 	hf<=h || error("GradedRemesh: the front size hf ($hf) must not be larger than h ($h)")
+	#A front that touches itself (pinched), or flaps folded back over the mesh, cannot be remeshed (CGAL folds the
+	#mesh over there): tidy the front first (as CleanEdgeTris does in the loop). A tidy mesh is used as it is.
+	cnt=Dict{Tuple{Int,Int},Int}()
+	for t in eachrow(Triangles), k=1:3; e=minmax(t[k],t[mod1(k+1,3)]); cnt[e]=get(cnt,e,0)+1; end
+	FrontEdgesAt=Dict{Int,Int}()
+	for (e,c) in cnt; c==1 && (FrontEdgesAt[e[1]]=get(FrontEdgesAt,e[1],0)+1; FrontEdgesAt[e[2]]=get(FrontEdgesAt,e[2],0)+1); end
+	Row=Dict(Int(Points[i,1])=>i for i=1:size(Points,1))
+	Xv=[Points[i,2:4] for i=1:size(Points,1)]; Tv=[[Row[v] for v in t] for t in eachrow(Triangles)]
+	Span=Dict{Int,Float64}()                                         #angle the triangles span at each front point
+	for t in Tv, k=1:3
+		v=t[k]; get(FrontEdgesAt,Int(Points[v,1]),0)==2 || continue
+		a=Xv[t[mod1(k+1,3)]]-Xv[v]; b=Xv[t[mod1(k+2,3)]]-Xv[v]
+		Span[v]=get(Span,v,0.0)+acosd(clamp(dot(a,b)/(norm(a)*norm(b)),-1,1))
+	end
+	if any(>(2),values(FrontEdgesAt)) || any(>(2),values(cnt)) || any(<(45),values(Span)) || !isempty(FoldedFlapTriangles(Xv,Tv)) ||
+	   Points[:,1]!=1:size(Points,1) || !isempty(MeshCleanCheck(Xv,Tv)[1])
+		println("GradedRemesh: the input mesh is broken, or its front is pinched, folded or has sharp spikes; tidying it first (CleanEdgeTris)")
+		(~,~,~,Triangles,Points,~,~)=CleanEdgeTris(Points,Triangles)
+	end
+	any(==(1),values(EdgeCount(eachrow(Triangles)))) ||
+		error("GradedRemesh: the mesh has no front (it is a closed surface), so there is nothing to grade towards")
 	X0=Points[:,2:4]                         #the original surface
 	N0=GradedRemeshVertexNormals(X0,Triangles)
 	R=2.5*GradedRemeshMeanEdgeLength(X0,Triangles)
@@ -76,6 +101,7 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 		push!(Apex,p); push!(Placed,p)
 	end
 	Fixed=[GradedRemeshInsertPoint!(X,T,p) for p in Apex]
+	Apex=Apex[Fixed.>0]; Fixed=Fixed[Fixed.>0]           #apex points that would have folded the mesh are dropped
 	#The front points are held fixed too: CGAL protects the front edges from being split or collapsed,
 	#but without this it can still collapse an inner edge from a front point onto a fixed apex point,
 	#which re-routes the front through that apex (moving the front by up to ~0.7hf).
@@ -99,9 +125,33 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 		d=vec(sum((P[:,2:4].-p').^2,dims=2)); j=argmin(d)
 		d[j]<1e-16 && (Keep[j]=true)
 	end
-	for i in findall(.!Keep)
-		P[i,2:4]=GradedRemeshMLSProject(P[i,2:4],X0,N0,R)
+	#   A point is moved by at most a third of its shortest edge (on a well resolved smooth surface the move is far
+	#   smaller; a big one means the fit is not to be trusted there, e.g. across a sharp crease), and moves that
+	#   make triangles cross are undone.
+	Short=fill(Inf,size(P,1))
+	for t in eachrow(Tout), k=1:3
+		l=norm(P[t[k],2:4]-P[t[mod1(k+1,3)],2:4]); Short[t[k]]=min(Short[t[k]],l); Short[t[mod1(k+1,3)]]=min(Short[t[mod1(k+1,3)]],l)
 	end
+	Old=copy(P)
+	for i in findall(.!Keep)
+		q=GradedRemeshMLSProject(P[i,2:4],X0,N0,R)
+		norm(q-P[i,2:4])<=Short[i]/3 && (P[i,2:4]=q)
+	end
+	for round=1:10
+		Xv=[P[i,2:4] for i=1:size(P,1)]; Tv=[Tout[i,:] for i=1:size(Tout,1)]
+		Pairs=CrossingPairs(Xv,Tv); isempty(Pairs) && break
+		for (a,b) in Pairs, v in [Tv[a];Tv[b]]; P[v,2:4]=Old[v,2:4]; end
+	end
+	#Whatever still crosses (CGAL can leave crossings on a rough or sharply creased input) is peeled away
+	if !isempty(CrossingPairs([P[i,2:4] for i=1:size(P,1)],[Tout[i,:] for i=1:size(Tout,1)]))
+		(~,~,~,Tout,P,~,~)=CleanEdgeTris(P,Tout)
+	end
+
+	#5. Rim triangles made isosceles where step 3b or 4 left them a little off, and thin triangles left by 3b
+	#   tidied up (IsosceliseEdgeTris: the front is not changed)
+	(P1,P2,P3)=CreateP1P2P3(Tout,P)
+	(FaceNormalVector,MidPoint)=CreateFaceNormalAndMidPoint(P,Tout)
+	(~,~,~,Tout,P,~,~)=IsosceliseEdgeTris(MidPoint,P1,P2,P3,Tout,P,FaceNormalVector)
 	return P,Tout
 end
 
@@ -291,19 +341,47 @@ function GradedRemeshResampleFront(X0,Triangles,hf;per=40)
 	return X,T,NewLoops
 end
 
-# Split the triangle that p lies over into three, p becoming a vertex. Keeps the orientation.
+# Make p a vertex of the mesh, keeping the orientation: the triangle p lies over is split into three or,
+# when p is (nearly) on one of its inner edges, the two triangles on that edge are split into two each.
+# p is only inserted where that cannot fold the mesh: it must lie over the triangle (not beyond the front
+# or past a fold), and every new triangle must face the same way as the one it came from. Otherwise
+# nothing is changed and 0 is returned (else the new vertex number).
 function GradedRemeshInsertPoint!(X,T,p)
-	best=Inf; bi=0
+	best=Inf; bi=0; bw=zeros(3)
 	for (k,t) in enumerate(T)
 		a,b,c=X[t[1]],X[t[2]],X[t[3]]
 		n=cross(b-a,c-a); A2=norm(n); A2<eps() && continue; n/=A2
 		q=p-dot(p-a,n)*n
 		u=dot(cross(c-b,q-b),n)/A2; v=dot(cross(a-c,q-c),n)/A2; w=1-u-v
 		score=abs(dot(p-a,n))+max(0,-min(u,v,w))*sqrt(A2)   #off the plane + outside the triangle
-		score<best && (best=score; bi=k)
+		score<best && (best=score; bi=k; bw=[u,v,w])
 	end
-	push!(X,p); j=length(X); t=T[bi]
-	deleteat!(T,bi); append!(T,[[t[1],t[2],j],[t[2],t[3],j],[t[3],t[1],j]])
+	bi==0 && return 0
+	t=T[bi]
+	nt=cross(X[t[2]]-X[t[1]],X[t[3]]-X[t[1]])
+	ε=0.05
+	if minimum(bw)>=ε                                     #well inside: split into three
+		new=[[t[1],t[2],0],[t[2],t[3],0],[t[3],t[1],0]]
+		olds=[bi]; refs=[(nt,t[1]) for k=1:3]
+	elseif minimum(bw)>-ε && count(>=(ε),bw)==2          #on (or just past) an edge: split the two triangles on it
+		z=argmin(bw); x,y=t[mod1(z+1,3)],t[mod1(z+2,3)]   #edge x→y, opposite t[z]
+		o=findfirst(s->s!=bi && any(s2->s2==(y,x),((T[s][1],T[s][2]),(T[s][2],T[s][3]),(T[s][3],T[s][1]))),eachindex(T))
+		o===nothing && return 0                            #a front edge: leave it
+		to=T[o]; w=first(setdiff(to,(x,y))); no=cross(X[to[2]]-X[to[1]],X[to[3]]-X[to[1]])
+		new=[[t[z],x,0],[t[z],0,y],[w,y,0],[w,0,x]]
+		olds=[bi,o]; refs=[(nt,t[1]),(nt,t[1]),(no,to[1]),(no,to[1])]
+	else
+		return 0                                           #not over the mesh
+	end
+	#no fold: each new triangle, with p dropped onto the plane of the triangle it came from (p itself sits on the
+	#curved surface, a little off that plane), faces the same way as that triangle
+	for (s,(r,v0)) in zip(new,refs)
+		r=normalize(r); q=p-dot(p-X[v0],r)*r
+		P(v)=v==0 ? q : X[v]
+		dot(cross(P(s[2])-P(s[1]),P(s[3])-P(s[1])),r)>0 || return 0
+	end
+	push!(X,p); j=length(X)
+	deleteat!(T,sort(olds)); append!(T,[[v==0 ? j : v for v in s] for s in new])
 	return j
 end
 
@@ -341,6 +419,12 @@ function GradedRemeshMLSProject(p,X,N,R)
 	Q=X[I,:].-p'
 	u=Q*e1; v=Q*e2; z=Q*n
 	A=[ones(length(I)) u v u.^2 u.*v v.^2]
-	c=(A'*(w.*A))\(A'*(w.*z))
-	return p+c[1]*n
+	#too few or badly spread points for a quadric (a near-flat strip, a few points in a line): a plane, else no move
+	for cols in (1:6,1:3)
+		M=A[:,cols]'*(w.*A[:,cols])
+		(all(isfinite,M) && rank(M;rtol=1e-10)==length(cols)) || continue
+		c=M\(A[:,cols]'*(w.*z))
+		return all(isfinite,c) ? p+c[1]*n : p
+	end
+	return p
 end

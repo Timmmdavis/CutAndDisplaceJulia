@@ -14,16 +14,25 @@ and by splitting triangles:
  - otherwise (the inner point is on the front, is shared by several rim triangles, or cannot be moved like that) the
    rim triangle is split by a new point on the bisector, inside it (the most regular of a shared group keeps the
    shared point). If the rim triangle is lopsided, so a split would leave slivers, one of its inner edges is flipped
-   first when that gives clearly better triangles (the point across it then becomes the rim triangle's inner point).
+   first when that gives clearly better triangles (the point across it then becomes the rim triangle's inner point),
+   unless that would make an edge the mesh already has;
+ - last, triangles left thin (smallest angle <20°) are tidied up: inner edges not on a rim triangle are flipped, and
+   points slid (inner points of rim triangles only along their bisector, so they stay isosceles; front points never),
+   where that makes the triangles around them fatter without folding or tipping any of them.
 Works the same on meshes with holes (an inner front) and on several separate pieces: only the local topology is used.
-No triangle is ever deleted and no point on the front is ever moved, so the crack front is unchanged. A rim triangle
-that cannot be fixed without folding the mesh is left as it is (with a warning). Only P1, P2 and P3 are used as input;
+No triangle is ever deleted (only flipped with a neighbour in the tidy-up) and no point on the front is ever moved, so
+the crack front is unchanged. A rim triangle that cannot be fixed without folding the mesh is left as it is (with a warning). Only P1, P2 and P3 are used as input;
 all the outputs describe the same, new mesh.
 """
 function IsosceliseEdgeTris(MidPoint,P1,P2,P3,Triangles,Points,FaceNormalVector)
 
+	(size(P1,2)==3 && size(P1)==size(P2)==size(P3)) || error("IsosceliseEdgeTris: P1, P2 and P3 must be n×3 (the corners of each triangle)")
+	all(isfinite,P1) && all(isfinite,P2) && all(isfinite,P3) || error("IsosceliseEdgeTris: P1, P2 or P3 has NaN or Inf coordinates: run CleanEdgeTris first")
 	(Tri,Pts)=CreateTrianglesPointsFromP1P2P3(P1,P2,P3)
 	X=[Vector{Float64}(r) for r in eachrow(Pts[:,2:4])]; T=[Vector{Int}(r) for r in eachrow(Tri)]
+	#only a clean mesh can be worked on (CleanEdgeTris makes one)
+	(Hard,~)=MeshCleanCheck(X,T)
+	isempty(Hard) || error("IsosceliseEdgeTris: the input mesh is broken ("*join(Hard,"; ")*"): run CleanEdgeTris on it first")
 	cnt=Dict{Tuple{Int,Int},Int}()
 	for t in T, k=1:3; e=minmax(t[k],t[mod1(k+1,3)]); cnt[e]=get(cnt,e,0)+1; end
 	Front(x,y)=get(cnt,minmax(x,y),0)==1                  #the front edges never change, so this stays valid
@@ -53,7 +62,7 @@ function IsosceliseEdgeTris(MidPoint,P1,P2,P3,Triangles,Points,FaceNormalVector)
 			pos(v)=v isa Int ? X[v] : q[v.k]
 			all(dot(Nrm(pos.(t)...),n0 isa Vector{<:Vector} ? n0[k] : n0)>0 for (k,t) in enumerate(tris)) || continue
 			ang=minimum(MinAngle(pos.(t)...) for t in tris)
-			ang>best && (best=ang; arg=q)
+			ang>max(best,0.5) && (best=ang; arg=q)                      #(never a degenerate layout, <0.5°)
 		end
 		return withangle ? (arg,best) : arg
 	end
@@ -132,6 +141,31 @@ function IsosceliseEdgeTris(MidPoint,P1,P2,P3,Triangles,Points,FaceNormalVector)
 	#        | _-‾                                               | _-‾
 	#        c‾                                                  c‾
 	#
+	#No change may make triangles cross others (the BEM cannot have intersections; on a rough or strongly curved mesh
+	#"not folding" is not enough). Triangles are kept in a grid of cells ~2 edge lengths wide; a changed triangle is
+	#compared with the triangles near it (with a margin for points moved since they were put in the grid).
+	Lmed=(Ls=[norm(X[t[k]]-X[t[mod1(k+1,3)]]) for t in T for k=1:3]; sort(Ls)[cld(length(Ls),2)])
+	Glo=reduce((a,b)->min.(a,b),X); Gcs=2Lmed; Grid=Dict{NTuple{3,Int},Vector{Int}}()
+	GCell(p)=Tuple(floor.(Int,(p-Glo)/Gcs))
+	function ToGrid(i)
+		t=T[i]; a=GCell(min.(X[t[1]],X[t[2]],X[t[3]])); b=GCell(max.(X[t[1]],X[t[2]],X[t[3]]))
+		for c in Iterators.product((a[k]:b[k] for k=1:3)...); push!(get!(Grid,c,Int[]),i); end
+	end
+	foreach(ToGrid,eachindex(T))
+	#do the triangles Tris (each 3 points) stay clear of each other and of the mesh, leaving out triangles Skip?
+	function Clear(Tris,Skip)
+		for (x,A) in enumerate(Tris)
+			for y in x+1:length(Tris); TrianglesCross(A,Tris[y]) && return false; end
+			m=2*max(Lmed,maximum(norm(A[k]-A[mod1(k+1,3)]) for k=1:3))
+			a=GCell(min.(A[1],A[2],A[3]).-m); b=GCell(max.(A[1],A[2],A[3]).+m)
+			Seen=Set{Int}()
+			for c in Iterators.product((a[k]:b[k] for k=1:3)...), j in get(Grid,c,Int[])
+				(j in Skip || j in Seen) && continue; push!(Seen,j)
+				TrianglesCross(A,X[T[j]]) && return false
+			end
+		end
+		return true
+	end
 	Rim=Dict{Int,Vector{Tuple{Int,Int,Int}}}()               #inner point => (triangle, a, b), a→b as in the triangle
 	for (i,t) in enumerate(T), k=1:3
 		a,b,c=t[k],t[mod1(k+1,3)],t[mod1(k+2,3)]
@@ -173,7 +207,10 @@ function IsosceliseEdgeTris(MidPoint,P1,P2,P3,Triangles,Points,FaceNormalVector)
 				cands=Bisector(a,b,c;inside=false); angs=MoveAngle.(cands); k=argmax(angs)
 				ang0=MoveAngle(q0)
 				ang0>=min(origang-1.0,angs[k]-2.0) && (cands[k]=q0; angs[k]=ang0)
-				Good(angs[k]) && (X[c]=cands[k]; keep=1)
+				if Good(angs[k])
+					old=X[c]; X[c]=cands[k]
+					Clear([X[T[s]] for s in around],Set(around)) ? (keep=1) : (X[c]=old)
+				end
 			end
 		end
 		for r in R[keep+1:end]; push!(Split,(r[1],r[2],r[3],c)); end
@@ -201,16 +238,19 @@ function IsosceliseEdgeTris(MidPoint,P1,P2,P3,Triangles,Points,FaceNormalVector)
 	#
 	Owner=Dict{Tuple{Int,Int},Int}()                          #directed edge => triangle
 	for (i,t) in enumerate(T), k=1:3; Owner[(t[k],t[mod1(k+1,3)])]=i; end
+	EdgeSet=Set(minmax(t[k],t[mod1(k+1,3)]) for t in T for k=1:3)    #a flip may not make an edge that is already there
 	Inner=Set(keys(Rim)); Touched=Set{Int}()
 	for (i,a,b,c) in Split
 		q1=(k=1,); n0=Nrm(X[a],X[b],X[c])
 		(q,ang)=Best([(p,) for p in Bisector(a,b,c)],[(a,b,q1),(b,c,q1),(c,a,q1)],n0;withangle=true)
 		plan=(q,[[a,b,q1],[b,c,q1],[c,a,q1]],0,0)            #(new point, new triangles, neighbour, its free point)
+		plan0=plan
 		for (x,y) in ((c,a),(b,c))
 			j=get(Owner,(y,x),0); (j==0 || j in Touched) && continue
 			t=T[j]; d=first(setdiff(t,(x,y)))
 			(length(unique(t))<3 || d in OnFront || d in Inner || any(Front(t[k],t[mod1(k+1,3)]) for k=1:3)) && continue
 			other=x==c ? [b,c,d] : [a,d,c]
+			minmax(x==c ? b : a,d) in EdgeSet && continue
 			nj=Nrm(X[t[1]],X[t[2]],X[t[3]]); ns=[n0,n0,n0,nj]
 			Isosceles(a,b,d) ? (qf,af)=Best([()],[(a,b,d),Tuple(other)],[n0,nj];withangle=true) :
 			                   (qf,af)=Best([(p,) for p in Bisector(a,b,d)],[(a,b,q1),(b,d,q1),(d,a,q1),Tuple(other)],ns;withangle=true)
@@ -221,16 +261,151 @@ function IsosceliseEdgeTris(MidPoint,P1,P2,P3,Triangles,Points,FaceNormalVector)
 			af>max(ang,-1e9)+2.0 && (ang=af; plan=(qf,Isosceles(a,b,d) ? [[a,b,d],other] : [[a,b,q1],[b,d,q1],[d,a,q1],other],j,d))
 		end
 		(q,tris,j,d)=plan
-		q===nothing && (Failed+=1; continue)
+		#the new triangles may not cross others (a flip changes the surface between four points; on a nearly flat
+		#rim triangle even a split can): else just split, else leave it
+		Pos(v)=v isa Int ? X[v] : q[v.k]
+		if j>0 && !Clear([Pos.(t) for t in tris],Set([i,j]))
+			(q,tris,j,d)=plan0
+		end
+		(q!==nothing && Clear([Pos.(t) for t in tris],Set(j>0 ? [i,j] : [i]))) || (Failed+=1; continue)
 		k=isempty(q) ? 0 : Add!(q[1])
 		new=[[v===q1 ? k : v for v in t] for t in tris]
+		for t in new, kk=1:3; push!(EdgeSet,minmax(t[kk],t[mod1(kk+1,3)])); end
 		T[i]=new[1]; push!(Touched,i)
 		if j>0
 			T[j]=new[end]; push!(Touched,j); push!(Inner,d); new=new[1:end-1]
 		end
-		for t in new[2:end]; push!(T,t); push!(Touched,length(T)); end
+		for t in new[2:end]; push!(T,t); push!(Touched,length(T)); ToGrid(length(T)); end
 	end
 	Failed>0 && @warn "IsosceliseEdgeTris: $Failed rim triangle(s) could not be made isosceles without folding the mesh; left as they were"
+
+	#3. Tidy up the triangles the moves and splits left thin (smallest angle <20°): inner edges are flipped and
+	#   points slid where that makes the triangles around them fatter. The front, and every rim triangle, stay
+	#   as they are: front points never move, edges of rim triangles are never flipped, and the inner point of
+	#   a rim triangle only slides along the bisector of its front edge (so it stays isosceles). A change is only
+	#   made if no triangle folds or tips over (as in 2), and the smallest angle around it gets larger.
+	E3=Dict{Tuple{Int,Int},Int}()
+	for t in T, k=1:3; e=minmax(t[k],t[mod1(k+1,3)]); E3[e]=get(E3,e,0)+1; end
+	IsFront(x,y)=get(E3,minmax(x,y),0)==1
+	IsRim(t)=any(IsFront(t[k],t[mod1(k+1,3)]) for k=1:3)
+	TriMin(t)=MinAngle(X[t[1]],X[t[2]],X[t[3]])
+	UnitN(t)=normalize(Nrm(X[t[1]],X[t[2]],X[t[3]]))
+	#how each point may move: Fixed (front points, inner points of tips, of shared or non-isosceles rim
+	#triangles), along a line (inner point of one isosceles rim triangle), or freely (in its tangent plane)
+	Fixed=copy(OnFront); Line=Dict{Int,Tuple{Vector{Float64},Vector{Float64},Float64}}(); Apexes=Dict{Int,Int}()
+	for t in T
+		nf=count(k->IsFront(t[k],t[mod1(k+1,3)]),1:3)
+		nf==0 && continue
+		nf>1 && (foreach(v->push!(Fixed,v),t); continue)
+		k=findfirst(k->IsFront(t[k],t[mod1(k+1,3)]),1:3); a,b,c=t[k],t[mod1(k+1,3)],t[mod1(k+2,3)]
+		Apexes[c]=get(Apexes,c,0)+1
+		if Isosceles(a,b,c)
+			mid=(X[a]+X[b])/2; u=normalize(X[b]-X[a]); w=X[c]-mid
+			Line[c]=(mid,normalize(w-dot(w,u)*u),norm(X[b]-X[a]))
+		else
+			push!(Fixed,c)
+		end
+	end
+	for (c,k) in Apexes; k>1 && push!(Fixed,c); end
+	Vn=Dict{Int,Vector{Float64}}()                                   #the surface's normal at each point (frozen)
+	for t in T, v in t; Vn[v]=get(Vn,v,zeros(3))+Nrm(X[t[1]],X[t[2]],X[t[3]]); end
+	for v in keys(Vn); Vn[v]=normalize(Vn[v]); end
+	Bad=20.0
+	for sweep=1:8
+		changed=false
+		#flips: edge x-y between triangles x→y→p and y→x→q becomes p-q (triangles p→x→q and q→y→p)
+		Tris=Dict{Tuple{Int,Int},Vector{Int}}()
+		for (i,t) in enumerate(T), k=1:3; push!(get!(Tris,minmax(t[k],t[mod1(k+1,3)]),Int[]),i); end
+		Done=Set{Int}()
+		for (e,L) in Tris
+			length(L)==2 || continue
+			i,j=L; (i in Done || j in Done) && continue
+			(IsRim(T[i]) || IsRim(T[j])) && continue
+			m0=min(TriMin(T[i]),TriMin(T[j])); m0>=Bad && continue
+			k=findfirst(k->minmax(T[i][k],T[i][mod1(k+1,3)])==e,1:3)
+			x,y,p=T[i][k],T[i][mod1(k+1,3)],T[i][mod1(k+2,3)]
+			q=first(setdiff(T[j],(x,y)))
+			(p==q || haskey(E3,minmax(p,q))) && continue
+			any(T[j][kk]==y && T[j][mod1(kk+1,3)]==x for kk=1:3) || continue      #neighbour runs the other way
+			ni=UnitN(T[i]); nj=UnitN(T[j]); n1=[p,x,q]; n2=[q,y,p]
+			N1=Nrm(X[n1]...); N2=Nrm(X[n2]...)
+			(norm(N1)>0 && norm(N2)>0) || continue
+			N1=normalize(N1); N2=normalize(N2); ns=normalize(ni+nj)
+			(dot(N1,ns)>0.5 && dot(N2,ns)>0.5) || continue
+			dot(N1,N2)>=min(0.87,dot(ni,nj))-0.02 || continue                      #no sharper crease
+			min(TriMin(n1),TriMin(n2))>m0+0.5 || continue
+			Clear([X[n1],X[n2]],Set([i,j])) || continue
+			T[i]=n1; T[j]=n2; push!(Done,i); push!(Done,j); changed=true
+			delete!(E3,e); E3[minmax(p,q)]=2
+		end
+		#slides: first the point alone; if that cannot help (the triangles around it would fold), together with
+		#the points around it, which then make room
+		Star=Dict{Int,Vector{Int}}()
+		for (i,t) in enumerate(T), v in t; push!(get!(Star,v,Int[]),i); end
+		Ref=[UnitN(t) for t in T]
+		function Up(s)                     #triangle s turns <30° and does not lean off the surface (more than it did)
+			t=T[s]; n=Nrm(X[t[1]],X[t[2]],X[t[3]]); norm(n)>0 || return false; n=normalize(n)
+			vt=normalize(Vn[t[1]]+Vn[t[2]]+Vn[t[3]])
+			return dot(n,Ref[s])>0.87 && dot(n,vt)>min(0.87,dot(Ref[s],vt))-0.02
+		end
+		Score(R)=all(Up(s) for s in R) ? minimum(TriMin(T[s]) for s in R) : -Inf
+		function Cands(v)
+			Link=unique(w for s in Star[v] for w in T[s] if w!=v)
+			C=sum(X[w] for w in Link)/length(Link)
+			if haskey(Line,v)
+				(mid,m,L)=Line[v]
+				c=[mid+f*sqrt(3)/2*L*m for f in range(0.2,1.2,length=21)]
+				push!(c,mid+max(0.05*L,dot(C-mid,m))*m)
+			else
+				d=C-X[v]; d-=dot(d,Vn[v])*Vn[v]
+				c=[X[v]+f*d for f in (0.25,0.5,0.75,1.0)]
+			end
+			return c
+		end
+		Worst=Dict(v=>minimum(TriMin(T[s]) for s in S) for (v,S) in Star)
+		for v in sort(collect(keys(Star)),by=v->Worst[v])
+			v in Fixed && continue
+			S=Star[v]; m0=minimum(TriMin(T[s]) for s in S); m0>=Bad && continue
+			old=X[v]; best=m0; bp=nothing
+			for p in Cands(v); X[v]=p; a=Score(S); a>best+0.05 && (best=a; bp=p); end
+			X[v]=old
+			if bp!==nothing
+				X[v]=bp
+				if Clear([X[T[s]] for s in S],Set(S))
+					changed=true; continue
+				end
+				X[v]=old
+			end
+			Link=unique(w for s in S for w in T[s] if w!=v); Free=[w for w in Link if !(w in Fixed)]
+			isempty(Free) && continue
+			R=unique(vcat(S,[Star[w] for w in Free]...)); r0=minimum(TriMin(T[s]) for s in R)
+			Save=Dict(w=>X[w] for w in [v;Free]); best=r0; bestX=nothing
+			for p in Cands(v)
+				X[v]=p
+				for pass=1:2, w in Free
+					cw=[[X[w]];Cands(w)]; sc=[(X[w]=q; Score(Star[w])>-Inf ? Score(R) : -Inf) for q in cw]
+					X[w]=cw[argmax(sc)]
+				end
+				a=Score(R)
+				a>best+0.05 && (best=a; bestX=Dict(w=>X[w] for w in [v;Free]))
+				for (w,q) in Save; X[w]=q; end
+			end
+			if bestX!==nothing
+				for (w,q) in bestX; X[w]=q; end
+				if Clear([X[T[s]] for s in R],Set(R))
+					changed=true
+				else
+					for (w,q) in Save; X[w]=q; end
+				end
+			end
+		end
+		changed || break
+	end
+
+	#Check before handing it on: the BEM needs a clean mesh
+	(Hard,Soft)=MeshCleanCheck(X,T;Rim=true)
+	isempty(Hard) || error("IsosceliseEdgeTris: the mesh came out broken ("*join(Hard,"; ")*"). This is a bug: please keep the input mesh")
+	isempty(Soft) || @warn "IsosceliseEdgeTris: the mesh has "*join(Soft,"; ")
 
 	Points=[collect(1:length(X)) permutedims(reduce(hcat,X))]
 	Triangles=permutedims(reduce(hcat,T))
