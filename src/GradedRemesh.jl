@@ -374,11 +374,25 @@ function GradedRemeshInsertPoint!(X,T,p)
 		return 0                                           #not over the mesh
 	end
 	#no fold: each new triangle, with p dropped onto the plane of the triangle it came from (p itself sits on the
-	#curved surface, a little off that plane), faces the same way as that triangle
+	#curved surface, a little off that plane), faces the same way as that triangle; and the real new triangles (p
+	#where it is) do not turn by more than 90° from it (on a sharp bend p can sit far off the plane)
+	R(v)=v==0 ? p : X[v]
 	for (s,(r,v0)) in zip(new,refs)
 		r=normalize(r); q=p-dot(p-X[v0],r)*r
 		P(v)=v==0 ? q : X[v]
 		dot(cross(P(s[2])-P(s[1]),P(s[3])-P(s[1])),r)>0 || return 0
+		dot(cross(R(s[2])-R(s[1]),R(s[3])-R(s[1])),r)>0 || return 0
+	end
+	#and no new triangle folds (>90°) against another, or against the triangle next to it across its outer edge
+	Nn=[cross(R(s[2])-R(s[1]),R(s[3])-R(s[1])) for s in new]
+	for a=1:length(new), b=a+1:length(new); dot(Nn[a],Nn[b])>0 || return 0; end
+	for (s,nn) in zip(new,Nn), k=1:3
+		x,y=s[k],s[mod1(k+1,3)]; (x==0 || y==0) && continue
+		for (m,u) in enumerate(T)
+			m in olds && continue
+			any(u[kk]==y && u[mod1(kk+1,3)]==x for kk=1:3) || continue
+			dot(nn,cross(X[u[2]]-X[u[1]],X[u[3]]-X[u[1]]))>0 || return 0
+		end
 	end
 	push!(X,p); j=length(X)
 	deleteat!(T,sort(olds)); append!(T,[[v==0 ? j : v for v in s] for s in new])

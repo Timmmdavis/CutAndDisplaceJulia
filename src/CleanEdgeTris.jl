@@ -8,7 +8,8 @@ Repeated until nothing changes:
  2. Triangles hanging off the front are removed: triangles with two or three edges on the front (spikes,
     lone triangles), flat rim triangles whose inner point nearly lies on the front edge (apex angle >165°,
     when that point is not on the front already), rim triangles folded back over the mesh (>120° from
-    every neighbour), flaps folded back over the mesh (FoldedFlapTriangles), and strips one triangle wide
+    every neighbour), flaps and fins folded back over the mesh (FoldedFlapTriangles: where advancing front
+    over-fills the point cloud and the surface doubles back on itself), and strips one triangle wide
     (cut off along an inner edge joining two front points, when no point on that side is off the front),
     and the tips of sharp spikes of the front (the triangles at a front point spanning <45° are removed).
  2c. Intersections (the BEM cannot have them): a separate piece of mesh crossing another is removed (the one with
@@ -289,21 +290,27 @@ return P1,P2,P3,Triangles,Points,MidPoint,FaceNormalVector
 end
 
 
-# Used by CleanEdgeTris and RemoveDodgyNewEdges (not needed elsewhere): the triangles of flaps folded back over
-# the mesh, as AdvancingFrontCGAL can leave at the front. X: points (vectors), T: triangles (vectors of point
-# numbers). The mesh is cut along each edge where its two triangles turn back by more than 120° (folded over: a
-# sharp crease of up to 120° is left alone); in each connected part of the mesh the largest
-# piece (by area) is the crack, and every other piece that reaches the front is a flap. Pieces folded inside
-# the mesh (not reaching the front) are not flaps: removing them would cut a hole, so they are kept.
+# Used by CleanEdgeTris and RemoveDodgyNewEdges (not needed elsewhere): the triangles of flaps and fins folded back
+# over the mesh, as AdvancingFrontCGAL leaves at the front where it over-fills the point cloud (wrapping a cluster of
+# points off the crack, both sides of it, so the surface doubles back). X: points (vectors), T: triangles (vectors
+# of point numbers). Two kinds, found by cutting the mesh into pieces along sharp edges:
+#  - cut where neighbouring triangles turn back by more than 120°: in each connected part of the mesh the largest
+#    piece (by area) is the crack, and every other piece that reaches the front is a flap folded over it;
+#  - cut where they turn by more than 60°: a piece that is not the largest, reaches the front, is small (under a
+#    tenth of the area of its part) and folds back on itself somewhere (an edge turning back >120° in it or on
+#    its edge) is a fin. A crack can kink by 60° or more as it grows (the band of new triangles turns), but it
+#    never doubles back on itself, so such a kink is left alone.
+# Pieces not reaching the front are kept: removing them would cut a hole in the crack.
 function FoldedFlapTriangles(X,T)
 	n=length(T); n==0 && return Set{Int}()
 	N=[cross(X[t[2]]-X[t[1]],X[t[3]]-X[t[1]]) for t in T]
 	A=norm.(N)/2; N=[a>0 ? v/norm(v) : v for (v,a) in zip(N,A)]
 	nb=Dict{Tuple{Int,Int},Vector{Int}}()
 	for (i,t) in enumerate(T), k=1:3; push!(get!(nb,minmax(t[k],t[mod1(k+1,3)]),Int[]),i); end
-	Hinge(L)=length(L)==2 && dot(N[L[1]],N[L[2]])<-0.5
-	any(Hinge(L) for L in values(nb)) || return Set{Int}()
-	function Label(cross_hinges)
+	Turn(L,c)=length(L)==2 && dot(N[L[1]],N[L[2]])<c
+	Back=cosd(120); Sharp=cosd(60)
+	any(Turn(L,Back) for L in values(nb)) || return Set{Int}()
+	function Label(c)                                                  #pieces, cut where triangles turn: dot<c
 		lab=zeros(Int,n); m=0
 		for s=1:n
 			lab[s]==0 || continue
@@ -312,21 +319,32 @@ function FoldedFlapTriangles(X,T)
 				i=pop!(q); t=T[i]
 				for k=1:3
 					L=nb[minmax(t[k],t[mod1(k+1,3)])]
-					(!cross_hinges && Hinge(L)) && continue
+					Turn(L,c) && continue
 					for j in L; lab[j]==0 && (lab[j]=m; push!(q,j)); end
 				end
 			end
 		end
-		return lab
+		return lab,m
 	end
-	Part=Label(true); Piece=Label(false)
-	Area=Dict{Int,Float64}(); for i=1:n; Area[Piece[i]]=get(Area,Piece[i],0.0)+A[i]; end
-	Main=Dict{Int,Int}()                                               #part => its largest piece
-	for i=1:n
-		p=Part[i]; (!haskey(Main,p) || Area[Piece[i]]>Area[Main[p]]) && (Main[p]=Piece[i])
+	(Part,~)=Label(-Inf)
+	PartArea=Dict{Int,Float64}(); for i=1:n; PartArea[Part[i]]=get(PartArea,Part[i],0.0)+A[i]; end
+	Out=Set{Int}()
+	for (c,fin) in ((Back,false),(Sharp,true))
+		(Piece,m)=Label(c)
+		Area=zeros(m); for i=1:n; Area[Piece[i]]+=A[i]; end
+		Main=Dict{Int,Int}()                                           #part => its largest piece
+		for i=1:n
+			p=Part[i]; (!haskey(Main,p) || Area[Piece[i]]>Area[Main[p]]) && (Main[p]=Piece[i])
+		end
+		AtFront=Set(Piece[L[1]] for L in values(nb) if length(L)==1)
+		Folds=Set(Piece[i] for L in values(nb) if Turn(L,Back) for i in L)
+		for i=1:n
+			p=Piece[i]; (p==Main[Part[i]] || !(p in AtFront)) && continue
+			fin && !(p in Folds && Area[p]<PartArea[Part[i]]/10) && continue
+			push!(Out,i)
+		end
 	end
-	AtFront=Set(Piece[L[1]] for L in values(nb) if length(L)==1)
-	return Set(i for i=1:n if Piece[i]!=Main[Part[i]] && Piece[i] in AtFront)
+	return Out
 end
 
 

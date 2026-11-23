@@ -135,7 +135,7 @@ end
 #"Whats happening here"), and CGAL connected components does not see it as the faces are still joined along edges.
 #At each pinched vertex we remove the triangle with the most free edges (the smaller if tied) and repeat.
 (Triangles,Points)=CreateTrianglesPointsFromP1P2P3(P1,P2,P3)
-#Flaps folded back over the mesh (AdvancingFront can fold a strip of triangles under the front, anywhere along
+#Flaps and fins folded back over the mesh (AdvancingFront can fold a strip of triangles under the front, or wrap a cluster of points below it, anywhere along
 #it, not only at the new points): cut the mesh at every >90° fold and drop the pieces off the main sheet
 NoFlaps=0
 for flapround=1:5
