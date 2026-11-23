@@ -201,7 +201,7 @@ DepthFactor = 1.5          # crack centre at z = b - DepthFactor*a: distance bel
 # a vertical crack under the lithostatic gradient, ρrock*g against ρfluid*g)
 # ---------------------------------------------------------------------------------------------
 RadiusFactor = 0.5         # start radius = RadiusFactor * critical radius (below 1: smaller than critical)
-VolumeFactor = 2.5         # fluid volume = VolumeFactor * critical volume (below 1 the crack is likely trapped)
+VolumeFactor = 15         # fluid volume = VolumeFactor * critical volume (below 1 the crack is likely trapped)
 
 # ---------------------------------------------------------------------------------------------
 # Run: stops when the crack reaches the valley surface (PropFlag = 1) or is trapped (PropFlag = 0)
