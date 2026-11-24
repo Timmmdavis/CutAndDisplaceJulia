@@ -1,3 +1,12 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Pressurised spherical cavity vs Mogi",
+	"A small spherical cavity, meshed with triangles and loaded by a uniform internal pressure, deep below the free surface. The opening must be uniform over the sphere, and the surface displacements are compared with Mogi's point-source solution.",
+	reference="Mogi (1958), displacements above a pressurised spherical cavity in a half-space",
+	setup=["Cavity: sphere of radius 1 (46 triangles), centre 50 below the free surface",
+	       "Fixed outer sphere of radius 3 (removes the rigid-body motion), removed after solving",
+	       "Boundary conditions: normal traction Tn = 1 (pressure P = 1), no shear traction",
+	       "Elastic half-space: G = 1, ν = 0.25",
+	       "Observation points: profile on the free surface from x = 0 to 100"])
 #Test case comparing to Penny shaped crack
 
 #Start creating vars for function: 
@@ -50,6 +59,7 @@ CutAndDisplaceJulia.RemoveFixedElements3D(FixedEls,Triangles,FaceNormalVector,Mi
 
 Difference=maximum(Dn)-minimum(Dn);
 #@info Difference
+TestReport.value("Spread of the opening Dn over the sphere (max − min)",Difference;tol="< 0.05/G")
 if Difference>(0.05)/G
 	error("Residual is too high")
 end
@@ -86,6 +96,9 @@ ResidualPercentUz=CutAndDisplaceJulia.BAsPercentOfA(UzAn,DispAtInfPoints.Uz);
 #@info ResidualPercentUy
 #@info ResidualPercentUz
 
+TestReport.mesh(P1,P2,P3;label="Cavity, coloured by the opening Dn",field=Dn,fieldname="Dn")
+TestReport.compare("Uz on the surface",DispAtInfPoints.Uz,UzAn;x=X,xlabel="x",ylabel="Uz",tol="within 20% at every point")
+TestReport.compare("Ux on the surface",DispAtInfPoints.Ux,UxAn;x=X,xlabel="x",ylabel="Ux",tol="within 20% at every point")
 lim=20; #Percent error limit
 if any((abs.(ResidualPercentUx.-100)).>lim) | any((abs.(ResidualPercentUy.-100)).>lim)  | any((abs.(ResidualPercentUz.-100)).>lim) 
  	error("Residual displacement too high, some over $lim%")

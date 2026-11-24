@@ -1,3 +1,12 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Stress intensity round a buoyant fluid-filled penny crack vs Tada",
+	"A vertical penny-shaped crack filled with a fluid lighter than the rock: an internal pressure plus a gradient Δρgz, sized so the top tip is just critical (KI = KCrit) and the base is at KI ≈ 0. KI round the rim is compared with the analytical solution (uniform pressure + linear gradient).",
+	reference="Tada, Paris & Irwin, The stress analysis of cracks handbook: penny crack under uniform pressure and under a linear pressure gradient",
+	setup=["Crack: vertical penny (x-z plane), 1500 triangles (CGAL remeshed), scaled to the critical radius",
+	       "Densities: rock 2900, fluid 2600 kg/m³, g = 9.81; KCrit = 50 MPa√m",
+	       "Load: normal traction Tn = P + Δρg·z on the walls, no remote stress",
+	       "Full space: G = 2 GPa, ν = 0.25",
+	       "KI smoothed over every 3 rim elements"])
 #Test case: stress intensity (KI) around a vertical penny-shaped crack opened by a buoyant fluid:
 #internal pressure P plus a gradient Δρ·z, sized so the top tip is critical (KI = KCrit) and the
 #base is at KI ≈ 0. Analytical: Tada uniform pressure + Tada linear gradient (penny).
@@ -70,6 +79,9 @@ K1anx=CutAndDisplaceJulia.Tada_StrIntPennyGradient(Δρ,a,θnum)
 K1an=K1an.+K1anx;
 
 #Compare (KI runs from 0 at the base to KCrit at the top)
+TestReport.mesh(P1,P2,P3;label="Vertical penny, coloured by opening",field=Dn,fieldname="Dn",view=:face)
+o_=sortperm(θnum)
+TestReport.compare("KI round the rim",K1[o_],K1an[o_];x=rad2deg.(θnum[o_]),xlabel="angle from the top (°)",ylabel="KI (Pa√m)",tol="median error < 3%, max < 8% of KCrit")
 RelErr=abs.(K1.-K1an)./KCrit
 println("Vertical buoyant penny, r = $(round(CritRadius,digits=1)) m, $n triangles: KI error (fraction of KCrit) median $(round(median(RelErr),sigdigits=3)), max $(round(maximum(RelErr),sigdigits=3))")
 println("  top: numerical KI/KCrit $(round(maximum(K1)/KCrit,sigdigits=3)), analytical $(round(maximum(K1an)/KCrit,sigdigits=3))")

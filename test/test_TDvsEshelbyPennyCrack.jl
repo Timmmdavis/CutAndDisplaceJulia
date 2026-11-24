@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Penny-shaped crack vs Eshelby: opening and shearing",
+	"A circular crack in a full space, loaded first by a uniform shear traction and then by a uniform internal pressure. The slip and opening profiles across the crack, and the crack volumes, are compared with the analytical solution.",
+	reference="Eshelby (1957), penny-shaped crack under uniform traction; volumes from Tada et al., The stress analysis of cracks handbook",
+	setup=["Crack: unit-radius disc in the x-y plane (CircleMesh_1a_500Faces.ts)",
+	       "Load 1: shear traction Tss = 1. Load 2: pressure (normal traction) Tn = 1",
+	       "Full space: G = 1, ν = 0.25",
+	       "Checked at triangles within 0.9 of the radius (the profile is singular in slope at the rim)"])
 #Test case comparing to Penny shaped crack
 
 #Start creating vars for function: 
@@ -104,6 +112,11 @@ ResidualPercentDn=ResidualPercentDn[Good];
 #@info ResidualPercentDs ResidualPercentDn
 
 #Test this has not changed 
+TestReport.mesh(P1,P2,P3;label="Crack, coloured by the opening Dn under pressure",field=Dn,fieldname="Dn",view=:face)
+TestReport.compare("Opening Dn against radius",Dn,un;x=ρ,xlabel="distance from the centre",ylabel="Dn",tol="within 11% for r < 0.9")
+TestReport.compare("Shearing against radius",TotalShearing,us;x=ρ,xlabel="distance from the centre",ylabel="shear displacement",tol="within 11% for r < 0.9")
+TestReport.value("Volume, opening (numerical)",Vol1NumResultOpn,Vol1AnResultOpn)
+TestReport.value("Volume, shearing (numerical)",Vol1NumResultShr,Vol1AnResultShr)
 lim=11; #Percent error limit
 if any((abs.(ResidualPercentDs.-100)).>lim) || any((abs.(ResidualPercentDn.-100)).>lim) 
  	error("Residual displacement too high, some over $lim%")

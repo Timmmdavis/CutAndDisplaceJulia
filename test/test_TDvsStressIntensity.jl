@@ -1,3 +1,10 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Stress intensity round an inclined penny crack vs Tada",
+	"A circular crack inclined to a uniaxial tension. KI, KII and KIII computed from the tip-element openings and slips (StressIntensity3D) are compared with the analytical values round the rim.",
+	reference="Tada, Paris & Irwin, The stress analysis of cracks handbook: penny-shaped crack inclined to uniaxial tension",
+	setup=["Crack: unit-radius penny, 300 triangles with equal rim edges, tilted 15° from horizontal",
+	       "Remote stress: σzz = 1 (tension), all other components 0",
+	       "Full space: G = 5, ν = 0.25"])
 #Test case comparing to Penny shaped crack
 
 #Start creating vars for function: 
@@ -82,6 +89,10 @@ MaxErrorK2=maximum(filter(!isnan,abs.(ResidualPercentK2)))-100;
 MaxErrorK3=maximum(filter(!isnan,abs.(ResidualPercentK3)))-100;
 #@info MaxErrorK1 MaxErrorK2 MaxErrorK3
 #Test this has not changed 
+TestReport.mesh(P1,P2,P3;label="Inclined penny, coloured by opening",field=Dn,fieldname="Dn")
+TestReport.compare("KI round the rim",K1,K1an;x=θ,xlabel="angle round the rim (°)",ylabel="KI",tol="within 11%")
+TestReport.compare("KII round the rim",K2,K2an;x=θ,xlabel="angle round the rim (°)",ylabel="KII",tol="within 11%")
+TestReport.compare("KIII round the rim",K3,K3an;x=θ,xlabel="angle round the rim (°)",ylabel="KIII",tol="within 11%")
 lim=11; #Percent error limit
 if MaxErrorK1>lim || MaxErrorK2>lim || MaxErrorK3>lim
  	error("Residual displacement too high, some over $lim%")

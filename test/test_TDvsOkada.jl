@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Triangular dislocations vs Okada: rectangular fault in a half-space",
+	"Displacements and strains on the free surface above a rectangular fault built from two triangular dislocations (TD), compared with Okada's solution for the same rectangle. TD and Okada should agree to round-off.",
+	reference="Okada (1985), surface deformation due to a rectangular dislocation in a half-space",
+	setup=["Fault: 5 × 5 rectangle, strike 60°, dip 45°, top edge 1 below the free surface, made of 2 triangles",
+	       "Slip on both triangles: dip-slip Dds = 2, strike-slip Dss = 0.5, opening Dn = 0.6",
+	       "Elastic half-space: G = 1, ν = 0.25",
+	       "Observation points: 50 × 50 grid on the free surface (z = 0), x and y from −10 to 10"])
 #Test case comparing Okada dislocations with TDs (displacement)
 
 #Start creating vars for function: 
@@ -126,6 +134,10 @@ ExzRes=maximum(exz[:].-Exz[:]);
 EyzRes=maximum(eyz[:].-Eyz[:]);
 
 @info UxRes UyRes UzRes ExxRes EyyRes EzzRes ExyRes ExzRes EyzRes  #Display values in test output
+TestReport.mesh(P1,P2,P3;label="Fault: two triangular dislocations")
+for (nm,c,a,p) in (("Ux",Ux,uX,true),("Uy",Uy,uY,true),("Uz",Uz,uZ,true),("εxx",Exx,exx,true),("εyy",Eyy,eyy,false),("εzz",Ezz,ezz,false),("εxy",Exy,exy,false),("εxz",Exz,exz,false),("εyz",Eyz,eyz,false))
+	TestReport.compare("$nm on the surface, TD vs Okada",c,a;xlabel="$nm, Okada",ylabel="$nm, TD",tol="< 1e-13",plot=p)
+end
 
 
 println("Values of residuals: TDE vs Okada")

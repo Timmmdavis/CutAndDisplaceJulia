@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Line dislocations (2D) vs Barber: glide dislocation pair",
+	"Two 2D line dislocation (LD) elements with uniform shear displacement form a single glide-dislocation segment in a full space. Displacements and stresses on a grid around it are compared with the analytical solution.",
+	reference="Barber (1992), Elasticity: the stress and displacement fields of a glide dislocation",
+	setup=["Segment from x = −1 to 1 on y = 0, made of 2 LD elements of half-length 0.5",
+	       "Shear displacement Ds = 1, no opening",
+	       "Full space (no free surface): G = 500, ν = 0.25",
+	       "Observation points: 81 × 81 grid, x and y from −4 to 4 (points on the dislocation give NaN and are ignored)"])
 #Start creating vars for function: 
 println("creating func vars")
 
@@ -51,6 +59,9 @@ UyRes=maximum(filter(!isnan, UyAn[:].-Uy[:]));
 
 println("Values of residuals: LD vs Barber")
 @info UxRes UyRes σxxRes σyyRes σxyRes
+for (nm,c,a,p) in (("Ux",Ux,UxAn,true),("Uy",Uy,UyAn,true),("σxx",σxx,σxxAn,true),("σyy",σyy,σyyAn,false),("σxy",σxy,σxyAn,false))
+	TestReport.compare("$nm on the grid, LD vs Barber",c,a;xlabel="$nm, Barber",ylabel="$nm, LD",tol=(nm[1]=='U' ? "< 1e-13" : "< 1e-12"),plot=p)
+end
 if UxRes>1E-13
 	error("UxRes too high, LD and glide dislocation not matching for displacement")
 end

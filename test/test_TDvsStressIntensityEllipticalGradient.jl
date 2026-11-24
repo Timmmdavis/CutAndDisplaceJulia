@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Stress intensity round a tall elliptical crack in a pressure gradient vs Atroshchenko et al.",
+	"A tall elliptical crack opened by an internal pressure plus a linear gradient, sized so that KI = Kc at the top tip and 0 at the base. KI round the rim is compared with the analytical solution. For this tall crack KI peaks at about 1.28 Kc, some 45° from the top.",
+	reference="Atroshchenko et al. (2009), elliptical crack under a linearly varying pressure",
+	setup=["Crack: ellipse with semi-axes 1 (x) and 3 (y), 650 triangles (CGAL remeshed)",
+	       "Load: normal stress σzz = p0 + gradient·y with p0 and the gradient from CompP0P1 for Kc = 1",
+	       "Full space: G = 5, ν = 0.25",
+	       "KI smoothed over every 3 rim elements"])
 #Test case: stress intensity (KI) around an elliptical crack (semi-axes xc=1 along x, zc=3 along y)
 #under internal pressure p0 plus a linear gradient along y, sized by CompP0P1 so that KI = Kc at
 #the top tip and KI = 0 at the base tip, against the analytical solution of Atroshchenko et al.
@@ -78,6 +86,11 @@ println("  largest: $(round(maximum(K1),digits=3)) at $(round(rad2deg(θ[argmax(
 @test abs(abs(rad2deg(θ[argmax(K1)]))-abs(rad2deg(θ[argmax(K1an)])))<15   #peak in the same place
 
 #Whole rim
+TestReport.mesh(P1,P2,P3;label="Tall elliptical crack, coloured by opening",field=Dn,fieldname="Dn",view=:face)
+o_=sortperm(θ)
+TestReport.compare("KI/Kc round the rim",K1[o_],K1an[o_];x=rad2deg.(θ[o_]),xlabel="angle from the top tip (°)",ylabel="KI / Kc",tol="median error < 3%, max < 15% of Kc")
+TestReport.value("KI at the top tip",K1[Itop],K1an[Itop];tol="within 0.12 Kc")
+TestReport.value("KI at the base tip",K1[Ibase],0.0;tol="within 0.1 Kc")
 RelErr=abs.(K1.-K1an)./Kc
 println("  error round the rim (fraction of Kc): median $(round(median(RelErr),sigdigits=3)), max $(round(maximum(RelErr),sigdigits=3))")
 @test median(RelErr)<0.03     #measured: ~0.015

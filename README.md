@@ -1,5 +1,7 @@
 # CutAndDisplaceJulia
 
+[![CI](https://github.com/Timmmdavis/CutAndDisplaceJulia/actions/workflows/CI.yml/badge.svg)](https://github.com/Timmmdavis/CutAndDisplaceJulia/actions/workflows/CI.yml)
+[![Test report](https://img.shields.io/badge/tests-report-blue)](https://timmmdavis.github.io/CutAndDisplaceJulia/)
 [![Coverage Status](https://codecov.io/github/Timmmdavis/CutAndDisplaceJulia/graph/badge.svg?token=IbbZ8n4385)](https://codecov.io/github/Timmmdavis/CutAndDisplaceJulia)
 [![DOI](https://zenodo.org/badge/155747027.svg)](https://zenodo.org/badge/latestdoi/155747027)
 
@@ -136,6 +138,15 @@ meshing ones, and save their figures (in `test/UnitTests/figures`):
 
 ```julia
 include(joinpath(pkgdir(CutAndDisplaceJulia), "test", "UnitTests", "RunUnitTests.jl"))
+```
+
+The latest test results are on the [test report](https://timmmdavis.github.io/CutAndDisplaceJulia/) page, rebuilt
+by GitHub on every push to master: for each test, what it checks, the mesh and boundary conditions, plots of the
+result against the analytical solution, the errors and the tolerances. To write the same page locally (to
+`test/report/index.html`):
+
+```julia
+using Pkg; Pkg.test("CutAndDisplaceJulia", test_args=["--report"])
 ```
 
 ## 4. Running a Dyke Propagation Simulation in a Valley

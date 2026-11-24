@@ -1,3 +1,12 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Crack with friction increasing along it vs Bürgmann et al.",
+	"A 2D-like blade-shaped crack (long in one direction) closed by compression and sheared. Without friction its slip is the elliptical profile of a crack under uniform shear; with a frictional strength that increases linearly from the centre, the slip profile must match Bürgmann's solution. Run twice, with the crack in two orientations and scales (1e-4 and 1e4), to check the contact/friction solver for scale and orientation.",
+	reference="Pollard & Segall (1987) for the frictionless slip; Bürgmann et al. (1994) for linearly increasing friction",
+	setup=["Crack: blade fault mesh (500 triangles), half-length a = 1e-4 (case 1) and 1e4 (case 2)",
+	       "Remote stresses: shear 1·a along the crack, compression −0.05·a across it (keeps the walls closed)",
+	       "Friction: μ = 0, cohesion Sf = |x| (strength grows linearly away from the centre)",
+	       "Full space: G = 1, ν = 0.25",
+	       "Checked at points within 0.9 a of the centre"])
 #Test case comparing to 2D crack with linearly increasing cohesive profile.
 
 #Start creating vars for function: 
@@ -83,6 +92,9 @@ ResidualPercentDsF=ResidualPercentDsF[Good];
 @info ResidualPercentDs ResidualPercentDsF
 
 #Test this has not changed 
+TestReport.mesh(P1,P2,P3;label="Case 1: crack in the x-z plane",view=:face)
+TestReport.compare("Case 1: slip, no friction",Dss,Slip_UniformRemote;x=x./a,xlabel="x / a",ylabel="slip",tol="within 36% for |x| < 0.9a")
+TestReport.compare("Case 1: slip, friction increasing from the centre",DssF,Slip_IncreasingFriction;x=x./a,xlabel="x / a",ylabel="slip",tol="within 36% for |x| < 0.9a")
 lim=36; #Percent error limit
 if any((abs.(ResidualPercentDs.-100)).>lim) || any((abs.(ResidualPercentDsF.-100)).>lim) 
  	error("Residual displacement too high, some over $lim%")
@@ -187,6 +199,8 @@ ResidualPercentDsF=ResidualPercentDsF[Good];
 @info ResidualPercentDs ResidualPercentDsF
 
 #Test this has not changed 
+TestReport.compare("Case 2: slip, no friction",Dds,Slip_UniformRemote;x=x./a,xlabel="x / a",ylabel="slip",tol="within 36% for |x| < 0.9a")
+TestReport.compare("Case 2: slip, friction increasing from the centre",DdsF,Slip_IncreasingFriction;x=x./a,xlabel="x / a",ylabel="slip",tol="within 36% for |x| < 0.9a")
 lim=36; #Percent error limit
 if any((abs.(ResidualPercentDs.-100)).>lim) || any((abs.(ResidualPercentDsF.-100)).>lim) 
  	error("Residual displacement too high, some over $lim%")

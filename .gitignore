@@ -2,3 +2,6 @@
 #*.ts
 test/UnitTests/figures/
 *.cov
+
+# Test report written by Pkg.test(test_args=["--report"])
+test/report/

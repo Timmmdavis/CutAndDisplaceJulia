@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Line dislocation in a half-space (2D) vs Okada",
+	"A 2D line dislocation with dip-slip and opening below a free surface, compared with Okada's 3D rectangular dislocation made very long along strike (so it behaves as 2D). Also checks that the LD leaves the free surface traction-free.",
+	reference="Okada (1985), rectangular dislocation in a half-space, 100 km long along strike",
+	setup=["Dislocation: width 5 in the dip direction, dip 45°, top 1 below the free surface",
+	       "Slip: dip-slip Ds = 0.1, opening Dn = 0.1",
+	       "Elastic half-space: G = 5, ν = 0.25",
+	       "Observation points: profile on the free surface, x from −10 to 10"])
 #Test case comparing Okada dislocations with LDs (displacement). Checks the half space displacement eqs are good. 
 
 #Start creating vars for function: 
@@ -66,6 +74,13 @@ maxSxz=maximum(sXZ);
 
 println("Values of residuals: LD-Halfspace vs Okada")
 @info UxRes UzRes ExxRes EzzRes ExzRes maxSxx maxSzz maxSxz  #Display values in test output
+TestReport.compare("Ux on the surface",uX,Ux;x=x,xlabel="x",ylabel="Ux",tol="< 1e-7")
+TestReport.compare("Uz on the surface",uZ,Uz;x=x,xlabel="x",ylabel="Uz",tol="< 1e-7")
+TestReport.compare("εxx on the surface",eXX,exx;x=x,xlabel="x",ylabel="εxx",tol="< 1e-7")
+TestReport.compare("εzz on the surface",eZZ,ezz;tol="< 1e-7",plot=false)
+TestReport.compare("εxz on the surface",eXZ,exz;tol="< 1e-7",plot=false)
+TestReport.value("Largest σzz on the free surface (should be 0)",maxSzz;tol="< 1e-16")
+TestReport.value("Largest σxz on the free surface (should be 0)",maxSxz;tol="< 1e-16")
 if UxRes>1E-7
 	error("UxRes too high, Okada and LD not matching for ground displacement")
 end

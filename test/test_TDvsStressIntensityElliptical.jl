@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Stress intensity round an elliptical crack vs Tada",
+	"An elliptical crack under uniform tension perpendicular to it. KI round the rim, from the tip elements and smoothed along the rim as in the propagation loop, is compared with the analytical solution.",
+	reference="Tada, Paris & Irwin, The stress analysis of cracks handbook, 26.2: elliptical crack under uniform tension",
+	setup=["Crack: ellipse with semi-axes a = 2 (x) and b = 1 (y), 1500 triangles (CGAL remeshed, rim on the ellipse)",
+	       "Remote stress: σzz = 1, all other components 0",
+	       "Full space: G = 5, ν = 0.25",
+	       "KI smoothed over every 3 rim elements (MovingAverageOfStressIntensity)"])
 #Test case: stress intensity (KI) around an elliptical crack (semi-axes a=2 along x, b=1 along y)
 #under uniform tension σzz, against the analytical solution (Tada, Stress analysis handbook 26.2).
 #The mesh is made once with CGAL by MakeSIFTestMeshes.jl (remeshed, rim cleaned, rim snapped
@@ -49,6 +57,8 @@ K1=[FeP1P2S.K1[FeP1P2S.FreeFlg];FeP1P3S.K1[FeP1P3S.FreeFlg];FeP2P3S.K1[FeP2P3S.F
 (K1an,θ)=CutAndDisplaceJulia.Tada_StrIntEllipseCrackTension(σzz[1],a,b,FreeEdMdX,FreeEdMdY)
 
 #Compare
+TestReport.mesh(P1,P2,P3;label="Elliptical crack, coloured by opening",field=Dn,fieldname="Dn",view=:face)
+TestReport.compare("KI round the rim",K1,K1an;x=rad2deg.(θ),xlabel="angle round the rim (°)",ylabel="KI",tol="median error < 3%, max < 8% of max KI")
 RelErr=abs.(K1.-K1an)./maximum(K1an)
 println("Elliptical crack in tension, a/b = $a/$b, $n triangles: KI error (fraction of max KI) median $(round(median(RelErr),sigdigits=3)), max $(round(maximum(RelErr),sigdigits=3))")
 @test median(RelErr)<0.03     #measured: ~0.01-0.015

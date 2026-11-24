@@ -1,3 +1,10 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Fixed-volume elliptical cracks in a stress gradient vs Atroshchenko et al.",
+	"The fluid-volume solve is given only a stress gradient across each crack and the crack's volume, and must find the fluid pressure itself. The volume is the analytical volume for the pressure that gives KI = 0 at the base tip and Kc at the top. Checks: the volume is held, the pressure found is the analytical one, and KI round the rim follows the analytical curve. Three shapes: oblate 2/1, circular 1/1, prolate 1/3. Needs BuildCGAL (graded remeshing); skipped without it.",
+	reference="Atroshchenko et al. (2009), elliptical crack under a linearly varying pressure",
+	setup=["Cracks: ellipses with semi-axes (a, b) = (2, 1), (1, 1), (1, 3), ~600 triangles, graded meshes (GradedRemesh), rim exactly on the ellipse",
+	       "Load: stress gradient σzz = gradient·y across the crack, plus the fixed fluid volume",
+	       "Full space: G = 5, ν = 0.25, Kc = 1"])
 # Fixed-volume (incompressible fluid) elliptical cracks in a stress gradient, against the analytical solution.
 #
 # The fluid volume solve (SlipCalculator3D with MixedBoundaryConditionsFluidVolume) is given ONLY the stress
@@ -115,6 +122,10 @@ else
 		Itop=argmin(abs.(R.θ)); Ibase=argmax(abs.(R.θ))
 		RimErr=median(abs.(R.K1.-R.K1an))/Kc
 		push!(Results,merge(R,(Name=Name,Itop=Itop,Ibase=Ibase,RimErr=RimErr)))
+		TestReport.mesh(R.P1,R.P2,R.P3;label="$Name crack (a/b = $a/$b), coloured by opening",field=R.Dn,fieldname="Dn",view=:face)
+		TestReport.compare("$Name: KI/Kc round the rim",R.K1,R.K1an;x=rad2deg.(R.θ),xlabel="angle from the top tip (°)",ylabel="KI / Kc",tol="median error < 0.06 Kc")
+		TestReport.value("$Name: volume out / volume in",R.Vout/R.Vin,1.0;tol="rtol 1e-8")
+		TestReport.value("$Name: pressure found / analytical p0",R.P/R.An.p0,1.0;tol="within 0.07")
 		@printf("  %-9s a/b=%g/%g %4d tris, rim off ellipse %.0e | V out/in %.10f | P/p0 %.3f | KI/Kc top %.3f base %+.3f, rim median error %.3f\n",
 			Name,a,b,R.n,R.RimOff,R.Vout/R.Vin,R.P/R.An.p0,R.K1[Itop],R.K1[Ibase],RimErr)
 

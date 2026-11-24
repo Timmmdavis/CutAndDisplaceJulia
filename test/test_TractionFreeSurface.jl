@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Crack walls are traction-free under every remote stress",
+	"A flat square crack is loaded in turn by each remote stress component that acts on its plane (one normal and two shear), in six orientations (normal ±x, ±y, ±z), with both the plain stress solver and the contact/friction solver. In every case the tractions left on the crack walls must be zero, and the propagation direction must twist the right way for shear (wing cracks) and stay in plane for opening.",
+	setup=["Crack: flat square grid (SquareGrid.stl)",
+	       "Loads: unit remote stress, one component at a time; μ = 0, cohesion 0 for the friction solver",
+	       "Full space: G = 5000, ν = 0.25",
+	       "36 solves in all"])
+TFResid=Float64[]
 #Test case comparing to Penny shaped crack
 function TestBoundaryConditionIsSatisfied(P1,P2,P3,ν,G,λ,MidPoint,FaceNormalVector,HSFlag,BoundaryConditions,FixedEls)
 	
@@ -45,6 +53,7 @@ function TestBoundaryConditionIsSatisfied(P1,P2,P3,ν,G,λ,MidPoint,FaceNormalVe
 	#Good enough approximation of traction free. The loads are unit stresses, and what is left of them is
 	#~1e-8 (6.6e-9 on Linux, 1.0e-8 on Windows, 1.2e-8 on macOS: floating-point round-off, which differs
 	#between the platforms' linear algebra libraries), so the check allows 1e-7.
+	push!(TFResid,maximum(abs.([Tn;Tds;Tss])))
 	if any(abs.([Tn;Tds;Tss]).>1e-7)
 		error("The solution is not correctly satisfying constraints that the surface is traction free")
 	end	
@@ -295,6 +304,10 @@ end
 
 #Run it
 test_TractionFreeSurfaceFracture()
+TestReport.value("Largest traction left on the crack walls, over all $(length(TFResid)) solves",maximum(TFResid);tol="< 1e-7")
+let (Pts,Tri)=CutAndDisplaceJulia.STLReader(CutAndDisplaceJulia.LoadData(CutAndDisplaceJulia,"SquareGrid.stl")); Pts[:,4].=0.0
+	(Q1,Q2,Q3)=CutAndDisplaceJulia.CreateP1P2P3(Tri,Pts); TestReport.mesh(Q1,Q2,Q3;label="The square crack (shown flat)")
+end
 
 
 

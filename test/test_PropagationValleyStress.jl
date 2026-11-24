@@ -172,12 +172,14 @@ plane strain, gravity only, no tectonic stress) and it runs until it reaches the
 The start crack is a penny whose plane contains the most compressive principal stress (and the intermediate one):
 its normal is the least compressive principal direction at the crack centre. x is across the valley, y along it,
 z up. Writes `SetupFigure` (a png) before the loop. Returns (CritVolFlag, maxX, minX, maxY, minY, maxZ, minZ);
-CritVolFlag 1 = reached the valley surface, 0 = trapped, 2 = stopped, 4 = too many loops.
+CritVolFlag 1 = reached the valley surface, 0 = trapped, 2 = stopped, 4 = MaxSteps loops used.
+  MaxSteps         most loops (steps) to run; StepFigures = false skips the per-step crack figure (the *-ForDrawing-* files are still written)
 """
 function testPropagationValleyStress(HSFlag,ν,G,Δρ,KCrit,NoTris; ρrock=nothing,
                   ValleyWidth=2000.0, ValleyDepth=-1000.0, XFactor=1.0, DepthFactor=0.5,
                   RadiusFactor=0.5, VolumeFactor=1.2, νLoad=0.5, SetupFigure="ValleyStress-Setup.png",
-                  Meshing=:uniform, FrontRefinement=2, GradedCoarsening=1.4, Growth=1.3)
+                  Meshing=:uniform, FrontRefinement=2, GradedCoarsening=1.4, Growth=1.3,
+                  MaxSteps=2000, StepFigures=true)
 Meshing in (:uniform,:graded) || error("testPropagationValleyStress: Meshing must be :uniform or :graded")
 g=9.81
 ρrock === nothing && error("testPropagationValleyStress: give the rock density, e.g. ...; ρrock = 2900)")
@@ -253,7 +255,7 @@ catch e
 	@warn "Could not draw the setup figure (the run continues)" exception=(e,catch_backtrace())
 end
 
-lps=2000;
+lps=MaxSteps;
 
 #Define a number of tris you want the mesh to have
 (target_edge_length,max_target_edge_length)=
@@ -741,10 +743,12 @@ for i=1:lps
 
 		# Per-step crack figure (CutAndDisplaceJuliaPlots.PlotCrackState, CairoMakie): x–z, y–z and map
 		# views of the opened crack, coloured by opening, tip line coloured by KI/Kc (~0.2 s per step)
-		CrackFig=CutAndDisplaceJuliaPlots.PlotCrackState(P1LastLoop,P2LastLoop,P3LastLoop,vec(Dn[nonNan]);
-			TipXYZ=[XMid YMid ZMid],TipK=StrainEnergyV,Kc=KCrit,
-			meta=(step=i,V=sum(Area[nonNan].*Dn[nonNan])))
-		CutAndDisplaceJuliaPlots.SaveFig("$i-$p-CrackViews-$RandNum.png",CrackFig)
+		if StepFigures
+			CrackFig=CutAndDisplaceJuliaPlots.PlotCrackState(P1LastLoop,P2LastLoop,P3LastLoop,vec(Dn[nonNan]);
+				TipXYZ=[XMid YMid ZMid],TipK=StrainEnergyV,Kc=KCrit,
+				meta=(step=i,V=sum(Area[nonNan].*Dn[nonNan])))
+			CutAndDisplaceJuliaPlots.SaveFig("$i-$p-CrackViews-$RandNum.png",CrackFig)
+		end
 		
 	end
 

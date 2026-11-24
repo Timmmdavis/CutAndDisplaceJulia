@@ -41,19 +41,28 @@ my_tests = ["test_TDvsBurgmannLinearFrictionCrack.jl",
 			
 println("Running tests:")
 
-for my_test in my_tests
-    try
-        println("\t\033[1m\033[32mStarting\033[0m: $(my_test)")
-        include(my_test)
-        println("\t\033[1m\033[32mPASSED\033[0m: $(my_test)")
-    catch e
-        global anyerrors = true
-        println("\t\033[1m\033[31mFAILED\033[0m: $(my_test)")
-        if fatalerrors
-            rethrow(e)
-        elseif !quiet
-            showerror(stdout, e, backtrace())
-            println()
+#With "--report" (Pkg.test(test_args=["--report"]), as CI does on Linux) the tests also write a test report:
+#test/report/index.html, with what each test checks, its set-up, plots against the analytical solution and
+#the errors (see TestReport.jl). The checks themselves are the same either way.
+include("TestReport.jl")
+
+if "--report" in ARGS
+    TestReport.run(my_tests) || (global anyerrors = true)
+else
+    for my_test in my_tests
+        try
+            println("\t\033[1m\033[32mStarting\033[0m: $(my_test)")
+            include(my_test)
+            println("\t\033[1m\033[32mPASSED\033[0m: $(my_test)")
+        catch e
+            global anyerrors = true
+            println("\t\033[1m\033[31mFAILED\033[0m: $(my_test)")
+            if fatalerrors
+                rethrow(e)
+            elseif !quiet
+                showerror(stdout, e, backtrace())
+                println()
+            end
         end
     end
 end

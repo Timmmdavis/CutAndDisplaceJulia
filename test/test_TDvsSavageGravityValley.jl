@@ -1,3 +1,11 @@
+isdefined(Main,:TestReport) || include(joinpath(@__DIR__,"TestReport.jl"))
+TestReport.describe("Stresses under a valley vs Savage: gravity and topography",
+	"A long valley cut into a free surface under gravity (plane strain). The topographic surface is meshed with triangles and made traction-free; the stresses below the valley, added to the gravitational stress, are compared with Savage's analytical solution.",
+	reference="Savage (1984), gravity-induced stresses in long ridges and valleys; gravitational stress as in Martel & Muller (2000)",
+	setup=["Surface: valley profile (a = 2, b = −1), 1000 triangles, long along y; the parts beyond the profile are fixed and removed",
+	       "Loading: gravity, density 1, g = 1, σzz = ρgz, σxx = ν/(1−ν)·ρgz, σyy plane strain, no tectonic stress",
+	       "Full space with the surface made traction-free: G = 1, ν = 0.25",
+	       "Observation points: 50 × 46 grid below the valley in the x-z plane"])
 #Test case comparing to Penny shaped crack
 
 #Start creating vars for function: 
@@ -98,6 +106,10 @@ CutAndDisplaceJulia.TD(X,Y,Z,P1,P2,P3,Dss,Dds,Dn,ν,G,DispFlag,StrainFlag,HSFlag
 σxzRes=σxzRes[isnan.(σxzRes).==0];#removing nans to get proper mean
 
 using Statistics
+TestReport.mesh(P1,P2,P3;label="Valley surface")
+TestReport.compare("σxx below the valley",σxx,σxxAn[:];xlabel="σxx, Savage",ylabel="σxx, BEM",tol="mean error < 0.15")
+TestReport.compare("σzz below the valley",σzz,σyyAn[:];xlabel="σzz, Savage",ylabel="σzz, BEM",tol="mean error < 0.15")
+TestReport.compare("σxz below the valley",σxz,σxyAn[:];xlabel="σxz, Savage",ylabel="σxz, BEM",tol="mean error < 0.15")
 P=[Statistics.mean(σxxRes[:]) Statistics.mean(σzzRes[:]) Statistics.mean(σxzRes[:])];
 @info P
 if any(P.>0.15)
@@ -144,4 +156,4 @@ for i=1:length(FieldsInStructAn)
 	cbar = colorbar();
 	plt.title("Analytical Result $NumStr")
 end
- =#
+ =#

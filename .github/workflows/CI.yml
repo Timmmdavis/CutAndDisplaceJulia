@@ -1,5 +1,9 @@
 # Runs test/runtests.jl on Linux, Windows and macOS on every push and pull request, and sends the
 # coverage (from the Linux run) to Codecov.
+# The Linux run also writes the test report (test/report/index.html: what each test checks, its set-up,
+# plots against the analytical solution, the errors), adds its summary table to the run's page, and on a
+# push to master publishes it on GitHub Pages: https://timmmdavis.github.io/CutAndDisplaceJulia/
+# One-off setup for that: GitHub: Settings > Pages > Build and deployment > Source: GitHub Actions.
 # One-off setup: add the repo on codecov.io and save its upload token as the repository
 # secret CODECOV_TOKEN (GitHub: Settings > Secrets and variables > Actions).
 name: CI
@@ -23,6 +27,8 @@ jobs:
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        with:
+          test_args: ${{ runner.os == 'Linux' && '--report' || '' }}
       - uses: julia-actions/julia-processcoverage@v1
         if: runner.os == 'Linux'
       - uses: codecov/codecov-action@v5
@@ -31,3 +37,25 @@ jobs:
           files: lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+      - name: Test report summary
+        if: always() && runner.os == 'Linux' && hashFiles('test/report/summary.md') != ''
+        run: cat test/report/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v3
+        if: always() && runner.os == 'Linux' && hashFiles('test/report/index.html') != ''
+        with:
+          path: test/report
+  report:
+    # Publishes the Linux run's test report on GitHub Pages (pushes to master only, also when a test failed)
+    name: Publish test report
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
