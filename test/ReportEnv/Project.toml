@@ -1,0 +1,16 @@
+[deps]
+BuildCGAL = "c72f68c0-6b66-11e9-29f9-8d7ea9d25612"
+CutAndDisplaceJulia = "71562590-f7e6-11e8-1c31-fbd4b268be1c"
+CutAndDisplaceJuliaPlots = "d6ec2400-5a0f-11e9-0487-8f4448650dad"
+FischerNewton = "c8104aa0-3b89-11e9-0761-c1f9341838a7"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
+
+[sources]
+BuildCGAL = {rev = "master", url = "https://github.com/Timmmdavis/BuildCGAL.git"}
+CutAndDisplaceJulia = {path = "../.."}
+CutAndDisplaceJuliaPlots = {rev = "master", url = "https://github.com/Timmmdavis/CutAndDisplaceJuliaPlots.git"}
+FischerNewton = {rev = "master", url = "https://github.com/Timmmdavis/FischerNewton.git"}

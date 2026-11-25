@@ -5,3 +5,4 @@ test/UnitTests/figures/
 
 # Test report written by Pkg.test(test_args=["--report"])
 test/report/
+test/ReportEnv/Manifest.toml

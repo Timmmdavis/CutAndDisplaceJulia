@@ -143,10 +143,17 @@ include(joinpath(pkgdir(CutAndDisplaceJulia), "test", "UnitTests", "RunUnitTests
 The latest test results are on the [test report](https://timmmdavis.github.io/CutAndDisplaceJulia/) page, rebuilt
 by GitHub on every push to master: for each test, what it checks, the mesh and boundary conditions, plots of the
 result against the analytical solution, the errors and the tolerances. To write the same page locally (to
-`test/report/index.html`):
+`test/report/index.html`; the unit tests' own figures and the CGAL tests need the second form):
 
 ```julia
 using Pkg; Pkg.test("CutAndDisplaceJulia", test_args=["--report"])
+```
+
+or, from the repository folder, as CI does (with the figures and the CGAL tests):
+
+```
+julia --project=test/ReportEnv -e "using Pkg; Pkg.instantiate()"
+julia --project=test/ReportEnv test/RunReport.jl
 ```
 
 ## 4. Running a Dyke Propagation Simulation in a Valley

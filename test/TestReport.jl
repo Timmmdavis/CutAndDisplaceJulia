@@ -25,8 +25,9 @@ mutable struct Script
 	errors::Vector{String}
 	time::Float64
 	skipped::Bool
+	figtext::String
 end
-Script(file)=Script(file,"","","",String[],Any[],0,0,String[],0.0,false)
+Script(file)=Script(file,"","","",String[],Any[],0,0,String[],0.0,false,"")
 const Scripts=Script[]
 Active()=ON[] && !isempty(Scripts)
 
@@ -139,6 +140,13 @@ function run(files; dir=@__DIR__, write_page=true)
 		end
 		s.time=time()-t0
 		Count!(s,ts)
+		#Figures the test saved itself (the unit tests draw them when CairoMakie is loaded, see RunReport.jl)
+		FigDir=joinpath(dir,"UnitTests","figures")
+		if isdir(FigDir)
+			#SaveTestFigure names each figure after its test script; only one written during this run counts
+			png=joinpath(FigDir,splitext(basename(f))[1]*".png")
+			isfile(png) && mtime(png)>=t0-1 && pushfirst!(s.items,(:image,png))
+		end
 		isempty(s.title) && HeaderComment!(s,joinpath(dir,f))
 		#A script written with @test that ran none: it was skipped (it needs a package that is not loaded, e.g. BuildCGAL)
 		s.skipped=s.npass+s.nfail==0 && occursin("@test",read(joinpath(dir,f),String))
@@ -155,6 +163,11 @@ Writes index.html, junit.xml and summary.md (a table for the GitHub job summary)
 """
 function WritePage(out)
 	mkpath(out)
+	#the test figures go next to the page
+	for s in Scripts, it in s.items
+		it[1]==:image || continue
+		mkpath(joinpath(out,"figures")); cp(it[2],joinpath(out,"figures",basename(it[2]));force=true)
+	end
 	write(joinpath(out,"index.html"),Page())
 	write(joinpath(out,"junit.xml"),JUnit())
 	write(joinpath(out,"summary.md"),Summary())
@@ -174,10 +187,13 @@ function HeaderComment!(s,file)
 	isempty(L) && return
 	s.title=rstrip(L[1],'.')
 	#Join wrapped lines back into sentences; keep list items ("- ...", "A) ...") on their own lines. The "Figure:"
-	#part is left out (those figures are drawn by RunUnitTests.jl, not on this page).
+	#part becomes the caption of the test's own figure.
 	out=String[]
-	for l in L[2:end]
-		startswith(strip(l),"Figure") && break
+	for (k,l) in enumerate(L[2:end])
+		if startswith(strip(l),"Figure")
+			s.figtext=join(strip.(L[k+1:end])," ")
+			break
+		end
 		t=strip(l)
 		isempty(t) && (push!(out,""); continue)
 		if isempty(out) || isempty(out[end]) || occursin(r"^(-|\*|[A-Z][0-9]?\)|[0-9]+[.)])\s",t) || endswith(out[end],":")
@@ -328,6 +344,7 @@ section{border:1px solid #ddd;border-radius:8px;padding:16px 20px;margin:22px 0}
 section.failed{border-color:#cf222e}
 section h2{margin:0 0 4px 0;font-size:20px} .file{font-family:monospace;font-size:13px;color:#555}
 .figs{display:flex;flex-wrap:wrap;gap:14px;margin:10px 0} figure{margin:0} figcaption{font-size:13px;color:#444;max-width:440px}
+figure.wide img{max-width:100%;border:1px solid #eee} figure.wide{width:100%} figure.wide figcaption{max-width:none}
 .err{background:#fff0f0;border:1px solid #f3b6b6;padding:8px;white-space:pre-wrap;font-family:monospace;font-size:12px;max-height:260px;overflow:auto}
 .note{color:#444;font-size:14px} ul{margin:4px 0} .what{white-space:pre-line}
 """
@@ -347,7 +364,9 @@ function Section(io,s,k)
 	isempty(s.setup) || print(io,"<b>Set-up</b><ul>",join(["<li>$(Esc(l))</li>" for l in s.setup]),"</ul>")
 	figs=String[]; rows=String[]; notes=String[]
 	for it in s.items
-		if it[1]==:mesh
+		if it[1]==:image
+			push!(figs,"<figure class='wide'><a href='figures/$(basename(it[2]))'><img src='figures/$(basename(it[2]))' alt='figure'></a><figcaption>$(isempty(s.figtext) ? "Figure saved by the test" : Esc(s.figtext)) (click to enlarge)</figcaption></figure>")
+		elseif it[1]==:mesh
 			(_,label,P1,P2,P3,f,fname,view)=it
 			push!(figs,"<figure>"*MeshSVG(P1,P2,P3,f,fname,view)*"<figcaption>$(Esc(label)) ($(size(P1,1)) triangles)</figcaption></figure>")
 		elseif it[1]==:compare
