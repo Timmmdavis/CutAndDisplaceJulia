@@ -15,8 +15,10 @@
 #                     along the front), so the spline goes through evenly spaced points. Use this
 #                     in the propagation loop: the mesh from AdvancingFrontCGAL has unevenly spaced
 #                     front points (and small zigzags) that a spline through every point turns
-#                     into spikes. The front points are then no longer honoured exactly (as in the
-#                     uniform loop). Default false: every front point is kept.
+#                     into spikes. Smooth runs of front points (the front from the last
+#                     GradedRemesh where the crack did not propagate) are held fixed, so a front
+#                     that does not propagate stays where it is; the uneven new points are evened
+#                     out. Default false: every front point is kept.
 #
 # What it does:
 #  1. Front: new front points every ~hf along a smooth closed curve (centripetal Catmull-Rom
@@ -75,9 +77,15 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	N0=GradedRemeshVertexNormals(X0,Triangles)
 	R=2.5*GradedRemeshMeanEdgeLength(X0,Triangles)
 
-	#0. Optional clean-up of the front: uniform remesh at h (as PolygonRemeshingCGAL)
+	#0. Optional clean-up of the front: uniform remesh at h (as PolygonRemeshingCGAL). Smooth runs of
+	#   front points are held fixed (thinned to >= 0.75hf apart, GradedRemeshGoodFrontPoints): that is
+	#   the front of the last GradedRemesh wherever the crack did not propagate. Without this the clean-up
+	#   removes about every other one of them each step (they are hf apart and it remeshes at h), and the
+	#   spline through the rest cuts a little off a curved front, so a front that is not propagating (the
+	#   base of a rising crack) creeps inwards step by step.
 	if FrontCleanup
-		(Points,Triangles)=GradedRemeshRunCGAL(GradedRemesher,Points,Triangles,h,h,Int[];
+		Keep=GradedRemeshGoodFrontPoints(Points[:,2:4],Triangles,hf)
+		(Points,Triangles)=GradedRemeshRunCGAL(GradedRemesher,Points,Triangles,h,h,Keep;
 		                                       ProtectFront=false,smooth=0)
 	end
 
@@ -225,6 +233,40 @@ function GradedRemeshOwnRimVertices(P,T)
 	end
 	Pout=[collect(1:length(X)) permutedims(reduce(hcat,X))]
 	return Pout,permutedims(reduce(hcat,T)),New
+end
+
+# Front points (vertex numbers) that FrontCleanup must keep where they are. A point is "smooth" when
+# the front turns by less than MaxTurn degrees there and both its front edges are at most 2.5hf. Along
+# each run of smooth points, points are kept at least 0.75hf apart (walking along the front, so the
+# bunched points of a run are thinned out, never all dropped). A front that has not propagated since
+# the last GradedRemesh is such a run, so it keeps its points exactly (even as h grows, when every other
+# one is kept). Points from AdvancingFrontCGAL that zigzag, and the points that are thinned out, are
+# not kept, and the clean-up evens them out as before.
+function GradedRemeshGoodFrontPoints(X,Triangles,hf;MaxTurn=30.0)
+	Keep=Int[]
+	for L in GradedRemeshBorderLoops(Triangles)
+		n=length(L); n<4 && continue
+		P(k)=X[L[mod1(k,n)],:]
+		Smooth=falses(n)
+		for k=1:n
+			e1=P(k)-P(k-1); e2=P(k+1)-P(k); l1=norm(e1); l2=norm(e2)
+			(0<l1<=2.5hf && 0<l2<=2.5hf) || continue
+			Smooth[k]=acosd(clamp(dot(e1,e2)/(l1*l2),-1,1))<MaxTurn
+		end
+		any(Smooth) || continue
+		s0=all(Smooth) ? 1 : findfirst(k->!Smooth[k],1:n)        #start the walk at the start of a run
+		Last=nothing; First=nothing
+		for m=0:n-1
+			k=mod1(s0+m,n)
+			if !Smooth[k]; Last=nothing; continue; end
+			if Last===nothing || norm(P(k)-Last)>=0.75hf
+				#closing the loop of an all-smooth front: not too close to the first kept point
+				(all(Smooth) && First!==nothing && m==n-1 && norm(P(k)-First)<0.75hf) && continue
+				push!(Keep,L[k]); Last=P(k); First===nothing && (First=P(k))
+			end
+		end
+	end
+	return Keep
 end
 
 # Run the CGAL step in a temporary folder: mesh in, mesh out
