@@ -20,7 +20,11 @@ its start) is only collapsed when that is safe:
    is below 180°;
  - no dropped front point lies inside the new triangle (the front only gets cut back, never pushed out
    over other triangles), and it keeps at least 1/4 of the area of the triangles it replaces;
- - the new triangle is not a worse sliver than those it replaces.
+ - the new triangle is not a worse sliver than those it replaces;
+ - the crack front keeps its shape: every dropped front point lies on the new edge p0-pk (within 0.1% of
+   its length), or the run is bunched-up points (every front edge in it shorter than 1/4 of the typical
+   front edge). Collapsing a run on a curved front would cut the corner off, and on a front that does not
+   propagate this would happen again every step, so the front would creep inwards.
 Runs that cannot be collapsed are left exactly as they are (IsosceliseEdgeTris then gives each of their
 front edges its own inner point); triangles are only ever removed together with their replacement.
 
@@ -73,6 +77,8 @@ function CollapseEdgeTris(P1,P2,P3,MidPoint,FaceNormalVector)
 	MinAngle(p,q,r)=minimum(acosd(clamp(dot(u,v)/(norm(u)*norm(v)),-1,1)) for (u,v) in ((q-p,r-p),(p-q,r-q),(p-r,q-r)))
 	Area(p,q,r)=norm(Nrm(p,q,r))/2
 	Edges=Set(keys(cnt))
+	FrontLen=[norm(X[e[1]]-X[e[2]]) for (e,c) in cnt if c==1]
+	TypicalFront=isempty(FrontLen) ? 0.0 : sort(FrontLen)[cld(length(FrontLen),2)]     #median front edge
 	#can the run R (rim triangles (i,a,b,c), consecutive along the front, same c) become one triangle?
 	function Collapsible(R)
 		length(R)<2 && return false
@@ -91,6 +97,11 @@ function CollapseEdgeTris(P1,P2,P3,MidPoint,FaceNormalVector)
 		end
 		Area(X[p0],X[pk],X[c])>=sum(Area(X[a],X[b],X[c]) for (i,a,b,_) in R)/4 || return false
 		MinAngle(X[p0],X[pk],X[c])>=min(15.0,minimum(MinAngle(X[a],X[b],X[c]) for (i,a,b,_) in R)) || return false
+		#the front keeps its shape: dropped points on the new edge, or the run is bunched-up points
+		L=norm(chord)
+		straight=all(norm(cross(X[a]-X[p0],chord))/L<=1e-3*L for (i,a,b,_) in R[2:end])
+		bunched=all(norm(X[b]-X[a])<0.25*TypicalFront for (i,a,b,_) in R)
+		(straight || bunched) || return false
 		return true
 	end
 

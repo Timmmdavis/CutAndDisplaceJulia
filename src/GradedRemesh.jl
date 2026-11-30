@@ -85,8 +85,12 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#   base of a rising crack) creeps inwards step by step.
 	if FrontCleanup
 		Keep=GradedRemeshGoodFrontPoints(Points[:,2:4],Triangles,hf)
+		KeepX=Points[Keep,2:4]
 		(Points,Triangles)=GradedRemeshRunCGAL(GradedRemesher,Points,Triangles,h,h,Keep;
 		                                       ProtectFront=false,smooth=0)
+		#CGAL's last relaxation can slide a free front point up against a held one: collapse such very short
+		#front edges onto the held point (they would give sliver tip triangles)
+		isempty(Keep) || ((Points,Triangles)=GradedRemeshCollapseShortFront(Points,Triangles,KeepX,0.5hf))
 	end
 
 	#1. Front points every ~hf on the smooth front through the original front points
@@ -255,18 +259,59 @@ function GradedRemeshGoodFrontPoints(X,Triangles,hf;MaxTurn=30.0)
 		end
 		any(Smooth) || continue
 		s0=all(Smooth) ? 1 : findfirst(k->!Smooth[k],1:n)        #start the walk at the start of a run
+		#kept points are at least 0.75hf apart, also across a short stretch that is not smooth and where the
+		#loop closes (two held points closer than that would leave a front edge no remeshing can lengthen)
 		Last=nothing; First=nothing
 		for m=0:n-1
 			k=mod1(s0+m,n)
-			if !Smooth[k]; Last=nothing; continue; end
-			if Last===nothing || norm(P(k)-Last)>=0.75hf
-				#closing the loop of an all-smooth front: not too close to the first kept point
-				(all(Smooth) && First!==nothing && m==n-1 && norm(P(k)-First)<0.75hf) && continue
-				push!(Keep,L[k]); Last=P(k); First===nothing && (First=P(k))
-			end
+			Smooth[k] || continue
+			(Last===nothing || norm(P(k)-Last)>=0.75hf) || continue
+			(First!==nothing && norm(P(k)-First)<0.75hf) && continue
+			push!(Keep,L[k]); Last=P(k); First===nothing && (First=P(k))
 		end
 	end
-	return Keep
+	return unique(Keep)          #a point where the front touches itself is in two loops
+end
+
+# Collapses front edges shorter than tol: the end that is not held (not at one of the rows of KeepX) is
+# merged into the other end. Only where it is safe: the two ends share no neighbour other than the third
+# point of the triangle on that edge, so the mesh stays manifold, and no triangle flips over.
+# Returns points (with the number column) and triangles, numbered afresh.
+function GradedRemeshCollapseShortFront(Points,Triangles,KeepX,tol)
+	X=[Vector{Float64}(r) for r in eachrow(Points[:,2:4])]; T=[Vector{Int}(r) for r in eachrow(Triangles)]
+	Held=falses(length(X))
+	if !isempty(KeepX)
+		sc=maximum(norm(x) for x in X)+tol
+		for i in eachindex(X); Held[i]=minimum(norm(X[i]-collect(r)) for r in eachrow(KeepX))<=1e-9*sc; end
+	end
+	Nrm(t)=cross(X[t[2]]-X[t[1]],X[t[3]]-X[t[1]])
+	changed=true
+	while changed
+		changed=false
+		cnt=Dict{Tuple{Int,Int},Int}()
+		for t in T, k=1:3; e=minmax(t[k],t[mod1(k+1,3)]); cnt[e]=get(cnt,e,0)+1; end
+		Front=[(e,norm(X[e[1]]-X[e[2]])) for (e,n) in cnt if n==1]
+		sort!(Front,by=last)
+		for (e,L) in Front
+			L<tol || break
+			(a,b)=e
+			Held[a]&&Held[b] && continue
+			Held[a] && ((a,b)=(b,a))                                #b is kept, a goes
+			ta=findall(t->a in t,T); tab=findall(t->(a in t)&&(b in t),T)
+			length(tab)==1 || continue
+			Na=Set(v for i in ta for v in T[i] if v!=a); Nb=Set(v for t in T if b in t for v in t if v!=b)
+			length(setdiff(intersect(Na,Nb),[b]))==1 || continue   #link condition: only the third point is shared
+			ok=all(begin t2=replace(T[i],a=>b); dot(Nrm(t2),Nrm(T[i]))>0 end for i in setdiff(ta,tab))
+			ok || continue
+			for i in setdiff(ta,tab); T[i]=replace(T[i],a=>b); end
+			deleteat!(T,tab[1]); changed=true
+			break
+		end
+	end
+	Used=sort(unique(reduce(vcat,T))); New=Dict(v=>k for (k,v) in enumerate(Used))
+	Pout=[collect(1:length(Used)) permutedims(reduce(hcat,X[Used]))]
+	Tout=permutedims(reduce(hcat,[[New[v] for v in t] for t in T]))
+	return Pout,Tout
 end
 
 # Run the CGAL step in a temporary folder: mesh in, mesh out
