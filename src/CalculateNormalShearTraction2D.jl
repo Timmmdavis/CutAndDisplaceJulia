@@ -43,7 +43,7 @@ function  CalculateNormalShearTraction2D( Tx,Ty,CosAx,CosAy)
 #Cart vector components of the strike slip displacement
 Tn=zeros(size(Tx))
 Ts=zeros(size(Tx))
-for i=1:length(Tx)
+for i=1:size(Tx,1) #rows: one plane per row (also works for influence matrices, where length(Tx)=n²)
     Tn[i,:]=( Tx[i,:].*CosAx[i])+(Ty[i,:].*CosAy[i]);
     Ts[i,:]=(-Tx[i,:].*CosAy[i])+(Ty[i,:].*CosAx[i]);
 end

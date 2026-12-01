@@ -206,6 +206,14 @@ include("EigCalc2D.jl")
 #Normal line dislocation funcs
 include("LD.jl")
 include("LD_sum.jl")
+#2D line-element BEM (port of the MATLAB CutAndDisplace 2dCode)
+include("CreateElements2D.jl")
+include("TractionVectorCartesianComponents2D.jl")
+include("CalculateInfluenceMatrices2D.jl")
+include("SlipCalculator2D.jl")
+include("GetCrackTipElements2D.jl")
+include("StressIntensity2D.jl")
+include("ShiahLin2004_StrIntCurvedCrack.jl")
 
 #Normal tri dislocation funcs
 include("TD.jl")
