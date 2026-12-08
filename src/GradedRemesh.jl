@@ -1,7 +1,7 @@
 # Graded remeshing of a crack surface: small triangles at the crack front (tipline), growing
 # row by row to the normal size inside. Works for flat and curved (dish shaped, warped) cracks.
 #
-#   (Points,Triangles)=GradedRemesh(Points,Triangles,h,hf,BuildCGAL.GradedRemeshingCGAL;growth=1.3)
+#   (Points,Triangles)=GradedRemesh(Points,Triangles,h,hf,BuildCGAL.GradedRemeshingCGAL;growth=1.3,Rows=1)
 #
 #   Points,Triangles  the crack mesh (as from OFFReader); the mesh border is taken as the front
 #   h                 target edge length inside the crack
@@ -19,6 +19,11 @@
 #                     GradedRemesh where the crack did not propagate) are held fixed, so a front
 #                     that does not propagate stays where it is; the uneven new points are evened
 #                     out. Default false: every front point is kept.
+#   Rows              number of rows of hand-placed triangles at the front (default 1). 1: the tip
+#                     (rim) triangles only, as before. 2 or more: further rows inwards, each a strip of
+#                     near-equilateral triangles of edge ~hf and the same depth (the triangles behind the
+#                     tip row, e.g. the "ribbon" of a fluid-driven crack, keep a constant distance back
+#                     from the front); the graded rows start behind the last of them.
 #
 # What it does:
 #  1. Front: new front points every ~hf along a smooth closed curve (centripetal Catmull-Rom
@@ -29,6 +34,10 @@
 #     triangle on that edge, on the crack surface. Each front edge then has its own inner point,
 #     which is the rim triangle shape the stress intensity formula in StressIntensity3D needs
 #     (what CleanEdgeTris + IsosceliseEdgeTris produce on a uniform mesh).
+#     With Rows > 1 the same is repeated inwards, each row on the line of apex points of the row
+#     before (2b), so every row is a strip of equal depth, and after step 4 the triangles of each of
+#     those rows are tidied with CleanEdgeTris + IsosceliseEdgeTris, the line in front of them taken
+#     as the front (4b).
 #  3. CGAL (cgal_tools/src/graded_remeshing.cpp in BuildCGAL): isotropic remeshing with target
 #     edge length min(h, hf + c*distance-from-front), keeping the front edges and the apex points
 #     fixed, then angle smoothing. New vertices are put back onto the input surface. Where CGAL leaves
@@ -49,9 +58,10 @@
 #    asked, never coarser.
 #  - The surface used in (4) is fitted within ~2.5 input edge lengths of each point, so the
 #    input mesh must resolve the curvature (as it does for the remeshed meshes in the loop).
-function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false)
+function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false,Rows=1)
 
 	hf<=h || error("GradedRemesh: the front size hf ($hf) must not be larger than h ($h)")
+	(Rows isa Integer && Rows>=1) || error("GradedRemesh: Rows ($Rows) must be a whole number >= 1")
 	#A front that touches itself (pinched), or flaps folded back over the mesh, cannot be remeshed (CGAL folds the
 	#mesh over there): tidy the front first (as CleanEdgeTris does in the loop). A tidy mesh is used as it is.
 	cnt=Dict{Tuple{Int,Int},Int}()
@@ -100,7 +110,8 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#   Skipped where it would come within 0.6hf of a point already placed (very tight bends).
 	Placed=[X[i] for L in Loops for i in L]
 	Apex=Vector{Vector{Float64}}()
-	for L in Loops, k in eachindex(L)
+	Lines=[Tuple{Vector{Float64},Vector{Float64}}[] for L in Loops]   #(point, inward direction) of each row, in order
+	for (li,L) in enumerate(Loops), k in eachindex(L)
 		a=X[L[k]]; b=X[L[mod1(k+1,length(L))]]; e=b-a
 		mid=(a+b)/2
 		m=normalize(cross(GradedRemeshSurfaceNormal(mid,X0,N0,R),e))  #in the surface, ⟂ to the edge
@@ -110,10 +121,40 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 		dot(m,c-mid)<0 && (m=-m)
 		p=GradedRemeshMLSProject(mid+sqrt(3)/2*norm(e)*m,X0,N0,R)
 		minimum(norm(p-q) for q in Placed)<0.6hf && continue
-		push!(Apex,p); push!(Placed,p)
+		push!(Apex,p); push!(Placed,p); push!(Lines[li],(p,m))
 	end
 	Fixed=[GradedRemeshInsertPoint!(X,T,p) for p in Apex]
+	Lines=[[Line[k] for k in eachindex(Line) if Fixed[findfirst(q->q===Line[k][1],Apex)]>0] for Line in Lines]
 	Apex=Apex[Fixed.>0]; Fixed=Fixed[Fixed.>0]           #apex points that would have folded the mesh are dropped
+
+	#2b. Rows > 1: further rows inwards, built the same way with the line of the row before as the "front": one
+	#    point per segment of that line at the apex of its equilateral triangle, on the surface, pointing away
+	#    from the front (the inward directions of the segment's two ends), skipped within 0.6hf of a point already
+	#    placed and across a gap left by a skipped point (segment longer than 1.5hf). Each row is a strip of
+	#    near-equilateral triangles of the same depth behind the one before, all held fixed in step 3 (the
+	#    size stays hf through them: band = Rows rows).
+	for row=2:Rows
+		Next=[Tuple{Vector{Float64},Vector{Float64}}[] for Line in Lines]
+		for (li,Line) in enumerate(Lines)
+			n=length(Line); n<3 && continue
+			for k=1:n
+				(a,ma)=Line[k]; (b,mb)=Line[mod1(k+1,n)]; e=b-a
+				norm(e)>1.5hf && continue
+				mid=(a+b)/2
+				m=normalize(cross(GradedRemeshSurfaceNormal(mid,X0,N0,R),e))
+				dot(m,ma+mb)<0 && (m=-m)
+				p=GradedRemeshMLSProject(mid+sqrt(3)/2*norm(e)*m,X0,N0,R)
+				minimum(norm(p-q) for q in Placed)<0.6hf && continue
+				push!(Placed,p); push!(Next[li],(p,m))
+			end
+		end
+		for (li,Line) in enumerate(Next)
+			ids=[GradedRemeshInsertPoint!(X,T,pm[1]) for pm in Line]
+			append!(Apex,[pm[1] for (pm,i) in zip(Line,ids) if i>0]); append!(Fixed,ids[ids.>0])
+			Next[li]=Line[ids.>0]
+		end
+		Lines=Next
+	end
 	#The front points are held fixed too: CGAL protects the front edges from being split or collapsed,
 	#but without this it can still collapse an inner edge from a front point onto a fixed apex point,
 	#which re-routes the front through that apex (moving the front by up to ~0.7hf).
@@ -123,7 +164,7 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	Pin=[collect(1:length(X)) permutedims(reduce(hcat,X))]
 	Tin=permutedims(reduce(hcat,T))
 	(P,Tout)=GradedRemeshRunCGAL(GradedRemesher,Pin,Tin,h,hf,Fixed;growth=growth,ProtectFront=true,
-	                             band=sqrt(3)/2*hf)
+	                             band=Rows*sqrt(3)/2*hf)
 
 	#3b. CGAL keeps the front edges and the apex points, but not the edges between them, so a few front
 	#    edges' triangles can end up sharing an inner vertex. Give each its own (the front is not touched).
@@ -157,6 +198,13 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#Whatever still crosses (CGAL can leave crossings on a rough or sharply creased input) is peeled away
 	if !isempty(CrossingPairs([P[i,2:4] for i=1:size(P,1)],[Tout[i,:] for i=1:size(Tout,1)]))
 		(~,~,~,Tout,P,~,~)=CleanEdgeTris(P,Tout)
+	end
+
+	#4b. Rows > 1: the triangles of each further row tidied with CleanEdgeTris and IsosceliseEdgeTris, as the rim
+	#    triangles are in step 5, by treating the line of apex points of the row before as the front
+	#    (GradedRemeshCleanInnerRow). The line itself is never changed, so the rows stitch back exactly.
+	for row=1:Rows-1
+		(P,Tout)=GradedRemeshCleanInnerRow(P,Tout,row)
 	end
 
 	#5. Rim triangles made isosceles where step 3b or 4 left them a little off, and thin triangles left by 3b
@@ -344,6 +392,69 @@ end
 # the first point). Each front edge is followed in the direction it has in its own triangle, so
 # every loop runs the same way round as the triangles, and a "pinch" vertex where two parts of
 # the front touch (four front edges) is handled: each pass through it is a separate visit.
+# Rows > 1 (step 4b): tidy the triangles just behind the k-th line of apex points (k = 1 the tip row's apex line)
+# with CleanEdgeTris and IsosceliseEdgeTris, the tools that tidy the rim triangles at the front. The vertices are
+# ringed by their number of edges from the front (front 0, the tip row's apex points 1, ...); the triangles with no
+# vertex nearer the front than ring k form a submesh whose border is line k, and its rim triangles are row k+1.
+# That submesh goes through CleanEdgeTris and then IsosceliseEdgeTris, and is stitched back (by position) to the
+# triangles outside line k, which are not touched. Line k must come back unchanged: if CleanEdgeTris changed it
+# (it can peel rim triangles off or collapse them, dropping line points), IsosceliseEdgeTris alone is used (it never
+# moves or removes a front point); if that changes it as well, or either fails, the mesh is left as it was.
+function GradedRemeshCleanInnerRow(P,Tout,k)
+	n=size(P,1)
+	Row=Dict(Int(P[i,1])=>i for i=1:n)
+	T=[[Row[v] for v in Tout[i,:]] for i=1:size(Tout,1)]
+	nb=[Int[] for i=1:n]
+	for t in T, j=1:3; push!(nb[t[j]],t[mod1(j+1,3)]); push!(nb[t[mod1(j+1,3)]],t[j]); end
+	cnt=Dict{Tuple{Int,Int},Int}()
+	for t in T, j=1:3; e=minmax(t[j],t[mod1(j+1,3)]); cnt[e]=get(cnt,e,0)+1; end
+	ring=fill(typemax(Int),n); queue=unique([v for (e,c) in cnt if c==1 for v in e])
+	ring[queue].=0
+	while !isempty(queue)
+		v=popfirst!(queue)
+		for w in nb[v]; ring[w]==typemax(Int) && (ring[w]=ring[v]+1; push!(queue,w)); end
+	end
+	inner=[t for t in T if minimum(ring[t])>=k]; outer=[t for t in T if minimum(ring[t])<k]
+	(isempty(inner) || isempty(outer)) && return P,Tout
+	used=sort(unique(vcat(inner...))); local_index=Dict(v=>i for (i,v) in enumerate(used))
+	Psub=[collect(1:length(used)) P[used,2:4]]
+	Tsub=reduce(vcat,[permutedims([local_index[v] for v in t]) for t in inner])
+	key(x)=Tuple(round.(Float64.(x);digits=10))
+	function border(Pm,Tm)        #border edges of a submesh as position pairs
+		R=Dict(Int(Pm[i,1])=>i for i=1:size(Pm,1)); cnt=Dict{Tuple{Int,Int},Int}()
+		for t in eachrow(Tm), j=1:3; e=minmax(R[t[j]],R[t[mod1(j+1,3)]]); cnt[e]=get(cnt,e,0)+1; end
+		Set(Set([key(Pm[a,2:4]),key(Pm[b,2:4])]) for ((a,b),c) in cnt if c==1)
+	end
+	line=border(Psub,Tsub)
+	isosceles(Pm,Tm)=begin
+		(P1,P2,P3)=CreateP1P2P3(Tm,Pm); (N,M)=CreateFaceNormalAndMidPoint(Pm,Tm)
+		(~,~,~,Tn,Pn,~,~)=IsosceliseEdgeTris(M,P1,P2,P3,Tm,Pm,N); (Pn,Tn)
+	end
+	result=nothing
+	try
+		(~,~,~,Tc,Pc,~,~)=CleanEdgeTris(Psub,Tsub)
+		border(Pc,Tc)==line || ((Pc,Tc)=(Psub,Tsub))
+		(Pi,Ti)=isosceles(Pc,Tc)
+		border(Pi,Ti)==line && (result=(Pi,Ti))
+	catch err
+		err isa InterruptException && rethrow()
+		@warn "GradedRemesh: row $(k+1) not tidied (CleanEdgeTris / IsosceliseEdgeTris failed: $(sprint(showerror,err)))"
+	end
+	result===nothing && return P,Tout
+	(Pi,Ti)=result
+	#stitch: the outer triangles keep their vertices; the submesh's line-k vertices are found by position
+	keep=sort(unique(vcat(outer...))); X=[P[v,2:4] for v in keep]; index=Dict(v=>i for (i,v) in enumerate(keep))
+	at=Dict(key(P[v,2:4])=>index[v] for v in keep)
+	Ri=Dict(Int(Pi[i,1])=>i for i=1:size(Pi,1)); map_sub=Dict{Int,Int}()
+	for i=1:size(Pi,1)
+		kx=key(Pi[i,2:4])
+		if haskey(at,kx); map_sub[i]=at[kx] else push!(X,Pi[i,2:4]); map_sub[i]=length(X) end
+	end
+	Tn=vcat([[index[v] for v in t] for t in outer],[[map_sub[Ri[v]] for v in t] for t in eachrow(Ti)])
+	Pn=[collect(1:length(X)) reduce(vcat,permutedims.(X))]
+	return Pn,reduce(vcat,permutedims.(Tn))
+end
+
 function GradedRemeshBorderLoops(Triangles)
 	cnt=Dict{Tuple{Int,Int},Int}()
 	for t in eachrow(Triangles), (a,b) in ((t[1],t[2]),(t[2],t[3]),(t[3],t[1]))
