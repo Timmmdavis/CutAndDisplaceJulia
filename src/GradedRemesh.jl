@@ -18,12 +18,19 @@
 #                     into spikes. Smooth runs of front points (the front from the last
 #                     GradedRemesh where the crack did not propagate) are held fixed, so a front
 #                     that does not propagate stays where it is; the uneven new points are evened
-#                     out. Default false: every front point is kept.
+#                     out. Corners between two such runs (e.g. where a propagating stretch meets one
+#                     held at a stress barrier) are held too, and when every front point is held the
+#                     clean-up is skipped (it could only move the front). Default false: every front
+#                     point is kept.
 #   Rows              number of rows of hand-placed triangles at the front (default 1). 1: the tip
 #                     (rim) triangles only, as before. 2 or more: further rows inwards, each a strip of
 #                     near-equilateral triangles of edge ~hf and the same depth (the triangles behind the
 #                     tip row, e.g. the "ribbon" of a fluid-driven crack, keep a constant distance back
 #                     from the front); the graded rows start behind the last of them.
+#   TidyAngle         (Rows > 1) a row of triangles behind the tip row, and the seam between the last row and
+#                     the graded inside, is tidied (step 4b) only when it has an angle below TidyAngle degrees
+#                     (default 15). The tidy-up costs ~1-3 s per row and changes nothing on a good row.
+#   AvoidRowsNear     (internal, set by the second pass of step 6) points near which the rows 2..Rows are left out.
 #
 # What it does:
 #  1. Front: new front points every ~hf along a smooth closed curve (centripetal Catmull-Rom
@@ -34,10 +41,10 @@
 #     triangle on that edge, on the crack surface. Each front edge then has its own inner point,
 #     which is the rim triangle shape the stress intensity formula in StressIntensity3D needs
 #     (what CleanEdgeTris + IsosceliseEdgeTris produce on a uniform mesh).
-#     With Rows > 1 the same is repeated inwards, each row on the line of apex points of the row
-#     before (2b), so every row is a strip of equal depth, and after step 4 the triangles of each of
-#     those rows are tidied with CleanEdgeTris + IsosceliseEdgeTris, the line in front of them taken
-#     as the front (4b).
+#     With Rows > 1 (2b) further lines of fixed points are placed at CONSTANT DEPTH k*sqrt(3)/2*hl behind
+#     the front (line k; hl the mean front edge, <= hf), evenly spaced at ~hl along each line and staggered
+#     half a spacing against the line before (GradedRemeshRowLineAtDepth), so every row is a strip of
+#     near-equilateral triangles of the same thickness all round the front.
 #  3. CGAL (cgal_tools/src/graded_remeshing.cpp in BuildCGAL): isotropic remeshing with target
 #     edge length min(h, hf + c*distance-from-front), keeping the front edges and the apex points
 #     fixed, then angle smoothing. New vertices are put back onto the input surface. Where CGAL leaves
@@ -45,8 +52,17 @@
 #     (GradedRemeshOwnRimVertices), so no front point is ever dropped by the rim clean-up.
 #  4. Curved cracks: CGAL leaves new vertices on the input's flat facets. Every inner vertex is
 #     moved onto a smooth surface (a quadric fitted by moving least squares) through the ORIGINAL
-#     vertices. On a flat crack this changes nothing.
+#     vertices. On a flat crack (all points in one plane) this would change nothing, so it is skipped.
+#     4b. Rows > 1: a row (and in 5b the seam behind the last row) that has a thin triangle is tidied with
+#     CleanEdgeTris + IsosceliseEdgeTris, the line in front of it taken as the front
+#     (GradedRemeshCleanInnerRow). The tidied mesh is kept only when it has no new hard defect and the
+#     triangles it made are no worse than those it replaced (GradedRemeshTidyVerdict).
 #  5. IsosceliseEdgeTris: rim triangles exactly isosceles, thin triangles near the front tidied up.
+#  6. The result is checked (GradedMeshDefects: non-manifold, pinched front, triangles with three front
+#     edges, crossing or folded triangles, zero-area triangles, angles < 10 degrees). With Rows > 1 a mesh
+#     whose only defect is small angles is made once more without the rows 2..Rows near them (the tip row
+#     alone there, as with Rows = 1); one that still fails is made with Rows = 1, and the best of the
+#     meshes made is returned. With Rows = 1 the defects are only reported (println).
 # A broken input mesh, or a pinched or folded front, or one with sharp (<45°) spikes, is tidied first with
 # CleanEdgeTris.
 # Apex points (2) are only inserted where they lie over the mesh and cannot fold it.
@@ -58,10 +74,12 @@
 #    asked, never coarser.
 #  - The surface used in (4) is fitted within ~2.5 input edge lengths of each point, so the
 #    input mesh must resolve the curvature (as it does for the remeshed meshes in the loop).
-function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false,Rows=1)
+function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false,Rows=1,TidyAngle=15.0,
+                      AvoidRowsNear=nothing)
 
 	hf<=h || error("GradedRemesh: the front size hf ($hf) must not be larger than h ($h)")
 	(Rows isa Integer && Rows>=1) || error("GradedRemesh: Rows ($Rows) must be a whole number >= 1")
+	Points0=copy(Points); Triangles0=copy(Triangles)     #(for the second pass of step 6)
 	#A front that touches itself (pinched), or flaps folded back over the mesh, cannot be remeshed (CGAL folds the
 	#mesh over there): tidy the front first (as CleanEdgeTris does in the loop). A tidy mesh is used as it is.
 	cnt=Dict{Tuple{Int,Int},Int}()
@@ -93,14 +111,22 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#   removes about every other one of them each step (they are hf apart and it remeshes at h), and the
 	#   spline through the rest cuts a little off a curved front, so a front that is not propagating (the
 	#   base of a rising crack) creeps inwards step by step.
+	#   Corners between such runs (a front point with both its front edges 0.5-2.5hf long, turning by less than
+	#   90°: e.g. where a propagating stretch meets a stretch held at a stress barrier) are held as well: the
+	#   clean-up at h (often many times hf) moved or dropped them, and the spline through the rest then cut the
+	#   corner (front area lost, or a front that crossed itself, in FluidFracture2D's stress-barrier re-meshes).
+	#   When every front point is held the clean-up can only move the front, so it is skipped (one CGAL call less).
 	if FrontCleanup
 		Keep=GradedRemeshGoodFrontPoints(Points[:,2:4],Triangles,hf)
-		KeepX=Points[Keep,2:4]
-		(Points,Triangles)=GradedRemeshRunCGAL(GradedRemesher,Points,Triangles,h,h,Keep;
-		                                       ProtectFront=false,smooth=0)
-		#CGAL's last relaxation can slide a free front point up against a held one: collapse such very short
-		#front edges onto the held point (they would give sliver tip triangles)
-		isempty(Keep) || ((Points,Triangles)=GradedRemeshCollapseShortFront(Points,Triangles,KeepX,0.5hf))
+		NFront=length(unique([i for L in GradedRemeshBorderLoops(Triangles) for i in L]))
+		if length(Keep)<NFront
+			KeepX=Points[Keep,2:4]
+			(Points,Triangles)=GradedRemeshRunCGAL(GradedRemesher,Points,Triangles,h,h,Keep;
+			                                       ProtectFront=false,smooth=0)
+			#CGAL's last relaxation can slide a free front point up against a held one: collapse such very short
+			#front edges onto the held point (they would give sliver tip triangles)
+			isempty(Keep) || ((Points,Triangles)=GradedRemeshCollapseShortFront(Points,Triangles,KeepX,0.5hf))
+		end
 	end
 
 	#1. Front points every ~hf on the smooth front through the original front points
@@ -127,24 +153,27 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	Lines=[[Line[k] for k in eachindex(Line) if Fixed[findfirst(q->q===Line[k][1],Apex)]>0] for Line in Lines]
 	Apex=Apex[Fixed.>0]; Fixed=Fixed[Fixed.>0]           #apex points that would have folded the mesh are dropped
 
-	#2b. Rows > 1: further rows inwards, built the same way with the line of the row before as the "front": one
-	#    point per segment of that line at the apex of its equilateral triangle, on the surface, pointing away
-	#    from the front (the inward directions of the segment's two ends), skipped within 0.6hf of a point already
-	#    placed and across a gap left by a skipped point (segment longer than 1.5hf). Each row is a strip of
-	#    near-equilateral triangles of the same depth behind the one before, all held fixed in step 3 (the
-	#    size stays hf through them: band = Rows rows).
+	#2b. Rows > 1: further lines of fixed points at CONSTANT DEPTH behind the front: line k (line 1 = the apex
+	#    points of step 2) at k*sqrt(3)/2*hl, hl the mean front edge length of the loop (<= hf; step 1 keeps the
+	#    original front points, so front edges can be shorter than hf), with its points evenly spaced at ~hl along
+	#    the line and staggered half a spacing against the line before (GradedRemeshRowLineAtDepth). Each row is
+	#    then a strip of near-equilateral triangles of the same thickness all round the loop, all held fixed in
+	#    step 3 (the size stays hf through them: band = Rows rows). (Before, line k had one apex point per
+	#    segment of line k-1: the rows crowded on a convex front and opened gaps on a concave one, which left
+	#    thin triangles for step 4b to tidy.) A point within 0.6hl of a point already placed is skipped, and a
+	#    line shorter than 4hl (a narrow end) ends the rows of that loop. Points within (Rows+1)hf of
+	#    AvoidRowsNear (second pass of step 6) are left out.
 	for row=2:Rows
 		Next=[Tuple{Vector{Float64},Vector{Float64}}[] for Line in Lines]
 		for (li,Line) in enumerate(Lines)
-			n=length(Line); n<3 && continue
-			for k=1:n
-				(a,ma)=Line[k]; (b,mb)=Line[mod1(k+1,n)]; e=b-a
-				norm(e)>1.5hf && continue
-				mid=(a+b)/2
-				m=normalize(cross(GradedRemeshSurfaceNormal(mid,X0,N0,R),e))
-				dot(m,ma+mb)<0 && (m=-m)
-				p=GradedRemeshMLSProject(mid+sqrt(3)/2*norm(e)*m,X0,N0,R)
-				minimum(norm(p-q) for q in Placed)<0.6hf && continue
+			length(Line)<3 && continue
+			Front=[X[i] for i in Loops[li]]
+			hl=min(hf,sum(norm(Front[mod1(k+1,length(Front))]-Front[k]) for k in eachindex(Front))/length(Front))
+			Cand=GradedRemeshRowLineAtDepth(Line,Front,row*sqrt(3)/2*hl,hl,X0,N0,R)
+			Cand===nothing && continue
+			for (p,m) in Cand
+				minimum(norm(p-q) for q in Placed)<0.6hl && continue
+				AvoidRowsNear!==nothing && any(c->norm(p-c)<(Rows+1)*hf,AvoidRowsNear) && continue
 				push!(Placed,p); push!(Next[li],(p,m))
 			end
 		end
@@ -186,11 +215,14 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 		l=norm(P[t[k],2:4]-P[t[mod1(k+1,3)],2:4]); Short[t[k]]=min(Short[t[k]],l); Short[t[mod1(k+1,3)]]=min(Short[t[mod1(k+1,3)]],l)
 	end
 	Old=copy(P)
-	for i in findall(.!Keep)
+	#   (On a flat crack, every point in one plane, the fitted surface is that plane: nothing would move, so the
+	#   projection and its crossing checks, ~0.3s on 500 triangles, are skipped.)
+	Flat=GradedRemeshIsFlat(X0)
+	for i in (Flat ? Int[] : findall(.!Keep))
 		q=GradedRemeshMLSProject(P[i,2:4],X0,N0,R)
 		norm(q-P[i,2:4])<=Short[i]/3 && (P[i,2:4]=q)
 	end
-	for round=1:10
+	for round=1:(Flat ? 0 : 10)
 		Xv=[P[i,2:4] for i=1:size(P,1)]; Tv=[Tout[i,:] for i=1:size(Tout,1)]
 		Pairs=CrossingPairs(Xv,Tv); isempty(Pairs) && break
 		for (a,b) in Pairs, v in [Tv[a];Tv[b]]; P[v,2:4]=Old[v,2:4]; end
@@ -203,8 +235,20 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#4b. Rows > 1: the triangles of each further row tidied with CleanEdgeTris and IsosceliseEdgeTris, as the rim
 	#    triangles are in step 5, by treating the line of apex points of the row before as the front
 	#    (GradedRemeshCleanInnerRow). The line itself is never changed, so the rows stitch back exactly.
+	#    Only a row with a thin triangle (an angle below TidyAngle) is tidied: on a good row the tidy-up changes
+	#    nothing and costs 1-3 s. The tidied mesh is kept only when it has no hard defect the mesh did not have
+	#    (a pinched front, a triangle with three front edges, ...: GradedRemeshCleanInnerRow checks only that its
+	#    line is unchanged) and the triangles it made are no worse than those it replaced (GradedRemeshTidyVerdict).
+	NLoops=length(Loops)
 	for row=1:Rows-1
-		(P,Tout)=GradedRemeshCleanInnerRow(P,Tout,row)
+		GradedRemeshRowSmallestAngle(P,Tout,row)<TidyAngle || continue
+		Tidied=try
+			GradedRemeshCleanInnerRow(P,Tout,row)
+		catch err
+			err isa InterruptException && rethrow()
+			nothing
+		end
+		GradedRemeshTidyVerdict(P,Tout,Tidied,hf;FrontLoops=NLoops)=="kept" && ((P,Tout)=Tidied)
 	end
 
 	#5. Rim triangles made isosceles where step 3b or 4 left them a little off, and thin triangles left by 3b
@@ -212,6 +256,53 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	(P1,P2,P3)=CreateP1P2P3(Tout,P)
 	(FaceNormalVector,MidPoint)=CreateFaceNormalAndMidPoint(P,Tout)
 	(~,~,~,Tout,P,~,~)=IsosceliseEdgeTris(MidPoint,P1,P2,P3,Tout,P,FaceNormalVector)
+
+	#5b. Rows > 1: the seam between the last row and the graded inside (the triangles behind the last line of row
+	#    points) tidied in the same way and by the same rules as a row in step 4b.
+	if Rows>1 && GradedRemeshRowSmallestAngle(P,Tout,Rows)<TidyAngle
+		Tidied=try
+			GradedRemeshCleanInnerRow(P,Tout,Rows)
+		catch err
+			err isa InterruptException && rethrow()
+			nothing
+		end
+		GradedRemeshTidyVerdict(P,Tout,Tidied,hf;FrontLoops=NLoops)=="kept" && ((P,Tout)=Tidied)
+	end
+
+	#6. Checks of the result (GradedMeshDefects): one manifold sheet with as many front loops as the input, no
+	#   pinched front point, no triangle with three front edges, no crossing or folded triangles, no zero-area
+	#   triangle, smallest angle >= 10 degrees. With Rows > 1:
+	#   - a mesh whose only defect is small angles is made again (once) WITHOUT the row points 2..Rows within
+	#     (Rows+1)hf of each small angle: where the rows have no room (a narrow waist, a sharp concave corner, a
+	#     cluster of short front edges) the construction there is the tip row alone, as with Rows = 1, and the rows
+	#     are kept everywhere else;
+	#   - a mesh that still has a defect is made again with Rows = 1 (the construction before Rows was added), and
+	#     the better of the meshes is returned (fewer hard defects, then the larger smallest angle).
+	#   With Rows = 1 the defects are only reported.
+	Defects=GradedMeshDefects(P,Tout,hf;FrontLoops=NLoops)
+	isempty(Defects) && return P,Tout
+	if Rows>1
+		Tries=[(P,Tout,Defects)]
+		if AvoidRowsNear===nothing && all(d->occursin("smallest angle",d),Defects)
+			Spots=GradedRemeshSmallAngleSpots(P,Tout,10.0)
+			println("GradedRemesh: Rows = $Rows gave ",join(Defects,", "),"; made again without the rows 2-$Rows near the ",
+			        length(Spots)," small angles")
+			(P2,T2)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows,TidyAngle,AvoidRowsNear=Spots)
+			D2=GradedMeshDefects(P2,T2,hf;FrontLoops=NLoops)
+			isempty(D2) && return P2,T2
+			push!(Tries,(P2,T2,D2))
+		end
+		if AvoidRowsNear===nothing
+			println("GradedRemesh: Rows = $Rows gave ",join(Tries[end][3],", "),"; made again with Rows = 1")
+			(P1,T1)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows=1,TidyAngle)
+			push!(Tries,(P1,T1,GradedMeshDefects(P1,T1,hf;FrontLoops=NLoops)))
+			Score(t)=(count(d->!occursin("smallest angle",d),t[3]),-GradedRemeshSmallestAngle(t[1],t[2]))
+			(P,Tout,Defects)=Tries[argmin(Score.(Tries))]
+			isempty(Defects) || println("GradedRemesh: the best mesh made has ",join(Defects,", "))
+		end
+		return P,Tout
+	end
+	println("GradedRemesh: the mesh has ",join(Defects,", "))
 	return P,Tout
 end
 
@@ -293,8 +384,11 @@ end
 # bunched points of a run are thinned out, never all dropped). A front that has not propagated since
 # the last GradedRemesh is such a run, so it keeps its points exactly (even as h grows, when every other
 # one is kept). Points from AdvancingFrontCGAL that zigzag, and the points that are thinned out, are
-# not kept, and the clean-up evens them out as before.
-function GradedRemeshGoodFrontPoints(X,Triangles,hf;MaxTurn=30.0)
+# not kept, and the clean-up evens them out as before. A corner of a front that is already spaced at ~hf (both front
+# edges 0.5-2.5hf, a turn below MaxCorner degrees: e.g. where a propagating stretch meets one held at a stress
+# barrier) is held as well: the clean-up at h moved or dropped such corners, and the front then lost area or crossed
+# itself (FluidFracture2D stress-barrier re-meshes).
+function GradedRemeshGoodFrontPoints(X,Triangles,hf;MaxTurn=30.0,MaxCorner=90.0)
 	Keep=Int[]
 	for L in GradedRemeshBorderLoops(Triangles)
 		n=length(L); n<4 && continue
@@ -303,7 +397,8 @@ function GradedRemeshGoodFrontPoints(X,Triangles,hf;MaxTurn=30.0)
 		for k=1:n
 			e1=P(k)-P(k-1); e2=P(k+1)-P(k); l1=norm(e1); l2=norm(e2)
 			(0<l1<=2.5hf && 0<l2<=2.5hf) || continue
-			Smooth[k]=acosd(clamp(dot(e1,e2)/(l1*l2),-1,1))<MaxTurn
+			Turn=acosd(clamp(dot(e1,e2)/(l1*l2),-1,1))
+			Smooth[k]=Turn<MaxTurn || (Turn<MaxCorner && min(l1,l2)>=0.5hf)     #smooth, or a corner of an ~hf-spaced front
 		end
 		any(Smooth) || continue
 		s0=all(Smooth) ? 1 : findfirst(k->!Smooth[k],1:n)        #start the walk at the start of a run
@@ -639,4 +734,186 @@ function GradedRemeshMLSProject(p,X,N,R)
 		return all(isfinite,c) ? p+c[1]*n : p
 	end
 	return p
+end
+
+# Rows > 1 (step 2b): the next line of fixed points of the rows. From the previous line `Line` ((point, inward
+# direction) pairs in order round the loop): the apex point of each of its segments (equilateral height, at most
+# that of a 1.5hf segment, inward: this gives the stagger and the direction), moved to exactly `Depth` from the front
+# polyline `Front` (straight-line distance to its nearest point, on the crack surface: MLS fit X0,N0,R), three passes
+# of smoothing along the line each followed by the move back to `Depth`, then re-spaced evenly: round(length/hf)
+# points along the closed line. A point nearer another part of the front than 0.85 Depth, or not in front of its own
+# stretch of front (a narrow waist where two parts of the front face each other), is left out: CGAL fills the gap.
+# Returns the new line ((point, direction) pairs), or nothing when it is shorter than 4hf or not finite.
+function GradedRemeshRowLineAtDepth(Line,Front,Depth,hf,X0,N0,R)
+	n=length(Line)
+	function Foot(p)                          #nearest point of the closed front polyline
+		best=Inf; q=Front[1]
+		for k in eachindex(Front)
+			a=Front[k]; b=Front[mod1(k+1,length(Front))]; e=b-a; L2=dot(e,e)
+			s=L2>0 ? clamp(dot(p-a,e)/L2,0.0,1.0) : 0.0
+			c=a+s*e; d=norm(p-c); d<best && (best=d; q=c)
+		end
+		return q
+	end
+	function AtDepth(p,m)
+		q=Foot(p); v=p-q; d=norm(v)
+		u=d>1e-12*hf ? v/d : m
+		dot(u,m)<0 && (u=m)                     #never back across the front
+		return GradedRemeshMLSProject(q+Depth*u,X0,N0,R)
+	end
+	Raw=Vector{Vector{Float64}}(); Dirs=Vector{Vector{Float64}}()
+	for k=1:n
+		(a,ma)=Line[k]; (b,mb)=Line[mod1(k+1,n)]; e=b-a; L=norm(e); L>0 || continue
+		mid=(a+b)/2
+		m=normalize(cross(GradedRemeshSurfaceNormal(mid,X0,N0,R),e))
+		dot(m,ma+mb)<0 && (m=-m)
+		push!(Raw,AtDepth(mid+sqrt(3)/2*min(L,1.5hf)*m,m)); push!(Dirs,m)
+	end
+	length(Raw)<3 && return nothing
+	for pass=1:3                                #smooth along the line, then back to the depth
+		Raw=[AtDepth(0.25Raw[mod1(k-1,length(Raw))]+0.5Raw[k]+0.25Raw[mod1(k+1,length(Raw))],Dirs[k]) for k in eachindex(Raw)]
+	end
+	all(p->all(isfinite,p),Raw) || return nothing
+	Seg=[norm(Raw[mod1(k+1,length(Raw))]-Raw[k]) for k in eachindex(Raw)]
+	Total=sum(Seg); Total>=4hf || return nothing
+	Count=max(round(Int,Total/hf),3); Step=Total/Count
+	Out=Tuple{Vector{Float64},Vector{Float64}}[]
+	k=1; Along=0.0                              #arc length at the start of segment k
+	for j=0:Count-1
+		s=j*Step
+		while Along+Seg[k]<s && k<length(Raw); Along+=Seg[k]; k+=1; end
+		f=Seg[k]>0 ? (s-Along)/Seg[k] : 0.0
+		p=(1-f)*Raw[k]+f*Raw[mod1(k+1,length(Raw))]; m=normalize((1-f)*Dirs[k]+f*Dirs[mod1(k+1,length(Dirs))])
+		q=AtDepth(p,m)
+		c=Foot(q); v=q-c; d=norm(v)
+		(d>=0.85Depth && d>0 && dot(v/d,m)>0.5) || continue
+		push!(Out,(q,m))
+	end
+	return Out
+end
+
+# True when all the points (rows of X) lie in one plane (to rounding): the crack is flat and the MLS projection of
+# step 4 would move nothing.
+function GradedRemeshIsFlat(X)
+	size(X,1)<4 && return true
+	c=vec(mean(X,dims=1)); Y=X.-c'
+	s=maximum(abs,Y); s>0 || return true
+	n=svd(Y).V[:,end]
+	return maximum(abs.(Y*n))<=1e-12*s
+end
+
+# Points (vectors), triangles (vectors of point rows) and the ring of every point: its number of edges from the
+# front (front points 0, the tip row's inner points 1, ...). P: number, x, y, z rows; T: point numbers.
+function GradedRemeshRings(P,T)
+	n=size(P,1); Row=Dict(Int(P[i,1])=>i for i=1:n)
+	X=[P[i,2:4] for i=1:n]; Tv=[[Row[v] for v in T[i,:]] for i=1:size(T,1)]
+	nb=[Int[] for i=1:n]; cnt=Dict{Tuple{Int,Int},Int}()
+	for t in Tv, j=1:3
+		a,b=t[j],t[mod1(j+1,3)]; push!(nb[a],b); push!(nb[b],a); e=minmax(a,b); cnt[e]=get(cnt,e,0)+1
+	end
+	Ring=fill(typemax(Int),n); Queue=unique([v for (e,c) in cnt if c==1 for v in e]); Ring[Queue].=0
+	while !isempty(Queue)
+		v=popfirst!(Queue)
+		for w in nb[v]; Ring[w]==typemax(Int) && (Ring[w]=Ring[v]+1; push!(Queue,w)); end
+	end
+	return X,Tv,Ring
+end
+
+# Smallest angle (degrees) of the triangle with points a, b, c
+GradedRemeshTriMinAngle(a,b,c)=minimum(acosd(clamp(dot(q-p,r-p)/(norm(q-p)*norm(r-p)),-1,1)) for (p,q,r) in ((a,b,c),(b,c,a),(c,a,b)))
+
+# Smallest angle (degrees) of the mesh P (number, x, y, z), T (point numbers)
+function GradedRemeshSmallestAngle(P,T)
+	Row=Dict(Int(P[i,1])=>i for i=1:size(P,1))
+	minimum(GradedRemeshTriMinAngle((P[Row[v],2:4] for v in t)...) for t in eachrow(T))
+end
+
+# Smallest angle (degrees) of the triangles just behind the k-th line of points from the front: the triangles whose
+# nearest point is k edges from the front (row k+1, the triangles GradedRemeshCleanInnerRow(P,T,k) tidies). Inf when
+# there are none.
+function GradedRemeshRowSmallestAngle(P,T,k)
+	(X,Tv,Ring)=GradedRemeshRings(P,T)
+	Smallest=Inf
+	for t in Tv
+		minimum(Ring[t])==k && (Smallest=min(Smallest,GradedRemeshTriMinAngle(X[t]...)))
+	end
+	return Smallest
+end
+
+# Centroids of the triangles with an angle below MinAngle degrees (where the second pass of step 6 leaves the rows out)
+function GradedRemeshSmallAngleSpots(P,T,MinAngle)
+	Row=Dict(Int(P[i,1])=>i for i=1:size(P,1))
+	Spots=Vector{Vector{Float64}}()
+	for t in eachrow(T)
+		X=[P[Row[v],2:4] for v in t]
+		GradedRemeshTriMinAngle(X...)<MinAngle && push!(Spots,sum(X)/3)
+	end
+	return Spots
+end
+
+# Counts of the defects of a mesh (P: number, x, y, z rows; T: point numbers) that a BEM (TDE) model of the crack
+# must not get, by kind ("smallest angle" holds the smallest angle when it is below MinAngle degrees, else 0).
+# FrontLoops: the number of front loops the mesh should have (that of the input).
+function GradedRemeshDefectCounts(P,T,hf;MinAngle=10.0,FrontLoops=1)
+	D=Dict{String,Float64}()
+	Row=Dict(Int(P[i,1])=>i for i=1:size(P,1))
+	X=[P[i,2:4] for i=1:size(P,1)]; Tv=[[Row[v] for v in T[i,:]] for i=1:size(T,1)]
+	cnt=EdgeCount(Tv)
+	D["non-manifold edges"]=count(>(2),values(cnt))
+	at=Dict{Int,Int}(); for (e,c) in cnt; c==1 && (at[e[1]]=get(at,e[1],0)+1; at[e[2]]=get(at,e[2],0)+1); end
+	D["pinched front points"]=count(>(2),values(at))
+	D["triangles with three front edges"]=count(t->all(cnt[minmax(t[k],t[mod1(k+1,3)])]==1 for k=1:3),Tv)
+	Loops=try length(GradedRemeshBorderLoops(T)) catch; -1 end
+	D["front loops not as in the input"]=Loops==FrontLoops ? 0 : 1
+	D["crossing triangle pairs"]=length(CrossingPairs(X,Tv))
+	D["folded triangles"]=length(FoldedFlapTriangles(X,Tv))
+	D["zero-area triangles"]=count(t->norm(cross(X[t[2]]-X[t[1]],X[t[3]]-X[t[1]]))/2<1e-6hf^2,Tv)
+	Smallest=minimum(GradedRemeshTriMinAngle(X[t]...) for t in Tv)
+	D["smallest angle"]=Smallest<MinAngle ? Smallest : 0.0
+	return D
+end
+
+# Defects of a mesh (P: number, x, y, z rows; T: point numbers) that a BEM (TDE) model of the crack must not get,
+# as a list of text (empty when clean): edges shared by more than two triangles, a front point with more than two
+# front edges (pinched), triangles with three front edges, a number of front loops other than FrontLoops, crossing
+# triangles (CrossingPairs), folded flaps (FoldedFlapTriangles), triangles of area below 1e-6hf^2, and angles below
+# MinAngle degrees. Used by GradedRemesh (step 6) on its result; also useful to check any remeshed crack.
+function GradedMeshDefects(P,T,hf;MinAngle=10.0,FrontLoops=1)
+	D=GradedRemeshDefectCounts(P,T,hf;MinAngle,FrontLoops)
+	Out=String[]
+	for k in ("non-manifold edges","pinched front points","triangles with three front edges","front loops not as in the input",
+	          "crossing triangle pairs","folded triangles","zero-area triangles")
+		D[k]>0 && push!(Out,k=="front loops not as in the input" ? "front loops not as in the input ($FrontLoops)" : "$(Int(D[k])) $k")
+	end
+	D["smallest angle"]>0 && push!(Out,"smallest angle $(round(D["smallest angle"];digits=1)) degrees")
+	return Out
+end
+
+# Steps 4b and 5b: whether a tidy-up of the mesh (P,T) (GradedRemeshCleanInnerRow: CleanEdgeTris then
+# IsosceliseEdgeTris on the triangles behind a line of row points) is kept. Tidied = (P,T) after it, or nothing when
+# it failed. Kept ("kept") when the tidied mesh has no more hard defects of any kind (all those of GradedMeshDefects
+# but small angles) than (P,T) had, and the triangles it made are no worse shaped than those it replaced: the smallest
+# angle of the new triangles (those not in (P,T), compared by corner positions) is at least that of the removed ones.
+# Else the reason it is not kept. (GradedRemeshCleanInnerRow itself only checks that its line comes back unchanged,
+# and could return a pinched front or a triangle with three front edges elsewhere.)
+function GradedRemeshTidyVerdict(P,T,Tidied,hf;FrontLoops=1)
+	Tidied===nothing && return "failed"
+	(Pn,Tn)=Tidied
+	Before=GradedRemeshDefectCounts(P,T,hf;FrontLoops); After=GradedRemeshDefectCounts(Pn,Tn,hf;FrontLoops)
+	Worse=[k for k in keys(After) if k!="smallest angle" && After[k]>Before[k]]
+	isempty(Worse) || return "not kept: "*join(Worse,", ")
+	Key(Pm,i)=Tuple(round.(Float64.(Pm[i,2:4]);digits=10))
+	function Shapes(Pm,Tm)                    #triangle (sorted corner positions) => smallest angle
+		Row=Dict(Int(Pm[i,1])=>i for i=1:size(Pm,1)); Out=Dict{Any,Float64}()
+		for t in eachrow(Tm)
+			r=[Row[v] for v in t]
+			Out[Tuple(sort([Key(Pm,i) for i in r]))]=GradedRemeshTriMinAngle((Pm[i,2:4] for i in r)...)
+		end
+		return Out
+	end
+	Old=Shapes(P,T); New=Shapes(Pn,Tn)
+	Made=[a for (k,a) in New if !haskey(Old,k)]; Gone=[a for (k,a) in Old if !haskey(New,k)]
+	isempty(Made) && return "kept"
+	minimum(Made)>=minimum(Gone;init=Inf)-1e-9 && return "kept"
+	return "not kept: its triangles' smallest angle $(round(minimum(Made);digits=1)) < $(round(minimum(Gone);digits=1)) before"
 end
