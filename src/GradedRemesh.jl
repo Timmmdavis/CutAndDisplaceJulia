@@ -18,10 +18,14 @@
 #                     into spikes. Smooth runs of front points (the front from the last
 #                     GradedRemesh where the crack did not propagate) are held fixed, so a front
 #                     that does not propagate stays where it is; the uneven new points are evened
-#                     out. Corners between two such runs (e.g. where a propagating stretch meets one
-#                     held at a stress barrier) are held too, and when every front point is held the
-#                     clean-up is skipped (it could only move the front). Default false: every front
-#                     point is kept.
+#                     out. Corners at the end of such a run (e.g. where a propagating stretch meets one
+#                     held at a stress barrier) are held too (HoldCorners), and when every front point is
+#                     held the clean-up is skipped (it could only move the front). Default false: every
+#                     front point is kept.
+#   HoldCorners       (FrontCleanup only) true (default): a corner of an ~hf-spaced front (turn 30-90°)
+#                     next to a smooth run is held, as described above; turns with no smooth run next to
+#                     them (a zigzag) are still evened out. false: only the smooth points are held (the
+#                     clean-up of ffe607f and before: corners are rounded off by up to ~0.5hf).
 #   Rows              number of rows of hand-placed triangles at the front (default 1). 1: the tip
 #                     (rim) triangles only, as before. 2 or more: further rows inwards, each a strip of
 #                     near-equilateral triangles of edge ~hf and the same depth (the triangles behind the
@@ -75,7 +79,7 @@
 #  - The surface used in (4) is fitted within ~2.5 input edge lengths of each point, so the
 #    input mesh must resolve the curvature (as it does for the remeshed meshes in the loop).
 function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false,Rows=1,TidyAngle=15.0,
-                      AvoidRowsNear=nothing)
+                      HoldCorners=true,AvoidRowsNear=nothing)
 
 	hf<=h || error("GradedRemesh: the front size hf ($hf) must not be larger than h ($h)")
 	(Rows isa Integer && Rows>=1) || error("GradedRemesh: Rows ($Rows) must be a whole number >= 1")
@@ -111,13 +115,15 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#   removes about every other one of them each step (they are hf apart and it remeshes at h), and the
 	#   spline through the rest cuts a little off a curved front, so a front that is not propagating (the
 	#   base of a rising crack) creeps inwards step by step.
-	#   Corners between such runs (a front point with both its front edges 0.5-2.5hf long, turning by less than
-	#   90°: e.g. where a propagating stretch meets a stretch held at a stress barrier) are held as well: the
-	#   clean-up at h (often many times hf) moved or dropped them, and the spline through the rest then cut the
-	#   corner (front area lost, or a front that crossed itself, in FluidFracture2D's stress-barrier re-meshes).
+	#   Corners at the end of such a run (a front point with both its front edges 0.5-2.5hf long, turning by less
+	#   than 90°, with two smooth points next to it on one side: e.g. where a propagating stretch meets a stretch held
+	#   at a stress barrier) are held as well (HoldCorners): the clean-up at h (often many times hf) moved or dropped
+	#   them, and the spline through the rest then cut the corner (front area lost, or a front that crossed itself, in
+	#   FluidFracture2D's stress-barrier re-meshes). Turns with no smooth run next to them (a zigzag of new points)
+	#   are not held, so the clean-up still evens them out.
 	#   When every front point is held the clean-up can only move the front, so it is skipped (one CGAL call less).
 	if FrontCleanup
-		Keep=GradedRemeshGoodFrontPoints(Points[:,2:4],Triangles,hf)
+		Keep=GradedRemeshGoodFrontPoints(Points[:,2:4],Triangles,hf;MaxCorner=HoldCorners ? 90.0 : 0.0)
 		NFront=length(unique([i for L in GradedRemeshBorderLoops(Triangles) for i in L]))
 		if length(Keep)<NFront
 			KeepX=Points[Keep,2:4]
@@ -287,14 +293,14 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 			Spots=GradedRemeshSmallAngleSpots(P,Tout,10.0)
 			println("GradedRemesh: Rows = $Rows gave ",join(Defects,", "),"; made again without the rows 2-$Rows near the ",
 			        length(Spots)," small angles")
-			(P2,T2)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows,TidyAngle,AvoidRowsNear=Spots)
+			(P2,T2)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows,TidyAngle,HoldCorners,AvoidRowsNear=Spots)
 			D2=GradedMeshDefects(P2,T2,hf;FrontLoops=NLoops)
 			isempty(D2) && return P2,T2
 			push!(Tries,(P2,T2,D2))
 		end
 		if AvoidRowsNear===nothing
 			println("GradedRemesh: Rows = $Rows gave ",join(Tries[end][3],", "),"; made again with Rows = 1")
-			(P1,T1)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows=1,TidyAngle)
+			(P1,T1)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows=1,TidyAngle,HoldCorners)
 			push!(Tries,(P1,T1,GradedMeshDefects(P1,T1,hf;FrontLoops=NLoops)))
 			Score(t)=(count(d->!occursin("smallest angle",d),t[3]),-GradedRemeshSmallestAngle(t[1],t[2]))
 			(P,Tout,Defects)=Tries[argmin(Score.(Tries))]
@@ -385,21 +391,26 @@ end
 # the last GradedRemesh is such a run, so it keeps its points exactly (even as h grows, when every other
 # one is kept). Points from AdvancingFrontCGAL that zigzag, and the points that are thinned out, are
 # not kept, and the clean-up evens them out as before. A corner of a front that is already spaced at ~hf (both front
-# edges 0.5-2.5hf, a turn below MaxCorner degrees: e.g. where a propagating stretch meets one held at a stress
-# barrier) is held as well: the clean-up at h moved or dropped such corners, and the front then lost area or crossed
-# itself (FluidFracture2D stress-barrier re-meshes).
+# edges 0.5-2.5hf, a turn below MaxCorner degrees) at the END of a smooth run (its two neighbours on one side smooth:
+# e.g. where a propagating stretch meets one held at a stress barrier) is held as well: the clean-up at h moved or
+# dropped such corners, and the front then lost area or crossed itself (FluidFracture2D stress-barrier re-meshes).
+# Turns with no smooth run next to them (a zigzag of new points) are not held. MaxCorner=0: no corner is held.
 function GradedRemeshGoodFrontPoints(X,Triangles,hf;MaxTurn=30.0,MaxCorner=90.0)
 	Keep=Int[]
 	for L in GradedRemeshBorderLoops(Triangles)
 		n=length(L); n<4 && continue
 		P(k)=X[L[mod1(k,n)],:]
-		Smooth=falses(n)
+		Smooth=falses(n); Corner=falses(n)
 		for k=1:n
 			e1=P(k)-P(k-1); e2=P(k+1)-P(k); l1=norm(e1); l2=norm(e2)
 			(0<l1<=2.5hf && 0<l2<=2.5hf) || continue
 			Turn=acosd(clamp(dot(e1,e2)/(l1*l2),-1,1))
-			Smooth[k]=Turn<MaxTurn || (Turn<MaxCorner && min(l1,l2)>=0.5hf)     #smooth, or a corner of an ~hf-spaced front
+			Smooth[k]=Turn<MaxTurn
+			Corner[k]=!Smooth[k] && Turn<MaxCorner && min(l1,l2)>=0.5hf     #a corner of an ~hf-spaced front
 		end
+		#a corner is held at the end of a smooth run (two smooth points next to it on one side), not in a zigzag
+		Smooth=[Smooth[k] || (Corner[k] && ((Smooth[mod1(k-1,n)] && Smooth[mod1(k-2,n)]) ||
+		                                    (Smooth[mod1(k+1,n)] && Smooth[mod1(k+2,n)]))) for k=1:n]
 		any(Smooth) || continue
 		s0=all(Smooth) ? 1 : findfirst(k->!Smooth[k],1:n)        #start the walk at the start of a run
 		#kept points are at least 0.75hf apart, also across a short stretch that is not smooth and where the
