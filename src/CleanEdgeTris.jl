@@ -435,19 +435,51 @@ end
 # Do triangles A and B (3 points each) cross or overlap, more than touching along a shared edge or point?
 # (separating axes, on copies shrunk very slightly towards their centres, so triangles sharing an edge or a point
 # are apart; two triangles in one plane are only apart if an axis in that plane separates them)
-function TrianglesCross(A,B)
-	ca=(A[1]+A[2]+A[3])/3; cb=(B[1]+B[2]+B[3])/3; s=1-1e-5
-	A=[ca+s*(p-ca) for p in A]; B=[cb+s*(p-cb) for p in B]
-	ea=(A[2]-A[1],A[3]-A[2],A[1]-A[3]); eb=(B[2]-B[1],B[3]-B[2],B[1]-B[3])
-	na=cross(ea[1],ea[2]); nb=cross(eb[1],eb[2])
-	sc=max(maximum(norm.(ea)),maximum(norm.(eb)))
-	tol=1e-10*sc+1e-14*maximum(abs,[A[1];B[1]])                     #(rounding, also far from the origin)
-	for ax in Iterators.flatten(((na,nb),(cross(x,y) for x in ea for y in eb),(cross(na,e) for e in ea),(cross(nb,e) for e in eb)))
-		nx=norm(ax); nx<=1e-12*sc^2 && continue; ax=ax/nx
-		pa=(dot(A[1],ax),dot(A[2],ax),dot(A[3],ax)); pb=(dot(B[1],ax),dot(B[2],ax),dot(B[3],ax))
-		(maximum(pa)<minimum(pb)-tol || maximum(pb)<minimum(pa)-tol) && return false
+# (2026-12-11, speed: the same arithmetic in the same order as before, on tuples of three numbers instead of vectors,
+# so that nothing is allocated and every call is compiled once (type-stable): the answers are bit for bit the same.
+# The axes loop was an Iterators.flatten over generators of different types: a dynamic call per axis.)
+TrianglesCross(A,B)=TrianglesCrossPoints(CrossPoint(A[1]),CrossPoint(A[2]),CrossPoint(A[3]),
+                                          CrossPoint(B[1]),CrossPoint(B[2]),CrossPoint(B[3]))
+
+# a point as a tuple of three Float64 (what TrianglesCrossPoints works on)
+CrossPoint(p)=(Float64(p[1]),Float64(p[2]),Float64(p[3]))
+CrossAdd(a,b)=(a[1]+b[1],a[2]+b[2],a[3]+b[3])
+CrossSub(a,b)=(a[1]-b[1],a[2]-b[2],a[3]-b[3])
+CrossCross(a,b)=(a[2]*b[3]-a[3]*b[2],a[3]*b[1]-a[1]*b[3],a[1]*b[2]-a[2]*b[1])          #as LinearAlgebra.cross
+CrossDot(a,b)=a[1]*b[1]+a[2]*b[2]+a[3]*b[3]               # equals LinearAlgebra.dot of two 3-vectors (BLAS), bit for bit
+CrossShrink(p,c,s)=(c[1]+s*(p[1]-c[1]),c[2]+s*(p[2]-c[2]),c[3]+s*(p[3]-c[3]))
+
+# TrianglesCross on the six corner points (tuples of three Float64)
+function TrianglesCrossPoints(A1,A2,A3,B1,B2,B3)
+	s=1-1e-5
+	ca=((A1[1]+A2[1])+A3[1],(A1[2]+A2[2])+A3[2],(A1[3]+A2[3])+A3[3]); ca=(ca[1]/3,ca[2]/3,ca[3]/3)
+	cb=((B1[1]+B2[1])+B3[1],(B1[2]+B2[2])+B3[2],(B1[3]+B2[3])+B3[3]); cb=(cb[1]/3,cb[2]/3,cb[3]/3)
+	A1=CrossShrink(A1,ca,s); A2=CrossShrink(A2,ca,s); A3=CrossShrink(A3,ca,s)
+	B1=CrossShrink(B1,cb,s); B2=CrossShrink(B2,cb,s); B3=CrossShrink(B3,cb,s)
+	ea1=CrossSub(A2,A1); ea2=CrossSub(A3,A2); ea3=CrossSub(A1,A3)
+	eb1=CrossSub(B2,B1); eb2=CrossSub(B3,B2); eb3=CrossSub(B1,B3)
+	na=CrossCross(ea1,ea2); nb=CrossCross(eb1,eb2)
+	sc=max(max(norm(ea1),norm(ea2),norm(ea3)),max(norm(eb1),norm(eb2),norm(eb3)))
+	tol=1e-10*sc+1e-14*max(abs(A1[1]),abs(A1[2]),abs(A1[3]),abs(B1[1]),abs(B1[2]),abs(B1[3]))    #(rounding, also far from the origin)
+	small=1e-12*sc^2
+	#the axes in the order of before: the two normals, the 9 edge-edge cross products, the 6 in-plane edge normals
+	CrossSeparates(na,A1,A2,A3,B1,B2,B3,tol,small) && return false
+	CrossSeparates(nb,A1,A2,A3,B1,B2,B3,tol,small) && return false
+	for x in (ea1,ea2,ea3), y in (eb1,eb2,eb3)
+		CrossSeparates(CrossCross(x,y),A1,A2,A3,B1,B2,B3,tol,small) && return false
 	end
+	for e in (ea1,ea2,ea3); CrossSeparates(CrossCross(na,e),A1,A2,A3,B1,B2,B3,tol,small) && return false; end
+	for e in (eb1,eb2,eb3); CrossSeparates(CrossCross(nb,e),A1,A2,A3,B1,B2,B3,tol,small) && return false; end
 	return true
+end
+
+# does the axis ax (not normalised) separate the triangles A and B by more than tol? (false for an axis shorter than
+# sqrt(small): skipped)
+function CrossSeparates(ax,A1,A2,A3,B1,B2,B3,tol,small)
+	nx=norm(ax); nx<=small && return false
+	ax=(ax[1]/nx,ax[2]/nx,ax[3]/nx)
+	pa=(CrossDot(A1,ax),CrossDot(A2,ax),CrossDot(A3,ax)); pb=(CrossDot(B1,ax),CrossDot(B2,ax),CrossDot(B3,ax))
+	return maximum(pa)<minimum(pb)-tol || maximum(pb)<minimum(pa)-tol
 end
 
 
@@ -461,26 +493,72 @@ end
 
 # Pairs (i,j) of triangles of T (vectors of point numbers into X) that cross or overlap (TrianglesCross), found
 # with a grid of cells about two typical edge lengths wide, so only nearby triangles are compared.
+# (2026-12-11, speed: the same grid, the same pairs tested in the same order, on the points as tuples (TrianglesCrossPoints,
+# type-stable). The answer for the last few meshes asked is kept (CrossingPairsMemo): GradedRemesh, IsosceliseEdgeTris
+# and MeshCleanCheck asked for the same mesh up to three times in a row.)
 function CrossingPairs(X,T)
+	isempty(T) && return Tuple{Int,Int}[]
+	XT=[CrossPoint(x) for x in X]; TT=[(Int(t[1]),Int(t[2]),Int(t[3])) for t in T]
+	Hit=CrossingPairsRecall(XT,TT)
+	Hit===nothing || return copy(Hit)
+	Pairs=CrossingPairsPoints(XT,TT)
+	CrossingPairsKeep!(XT,TT,Pairs)
+	return Pairs
+end
+
+function CrossingPairsPoints(XT::Vector{NTuple{3,Float64}},TT::Vector{NTuple{3,Int}})
 	Pairs=Tuple{Int,Int}[]
-	isempty(T) && return Pairs
-	Len=[norm(X[t[k]]-X[t[mod1(k+1,3)]]) for t in T for k=1:3]
+	Len=[norm(CrossSub(XT[t[k]],XT[t[mod1(k+1,3)]])) for t in TT for k=1:3]
 	L=sort(Len)[cld(length(Len),2)]; L>0 || (L=maximum(Len)); L>0 || return Pairs
-	lo=reduce((a,b)->min.(a,b),(X[v] for t in T for v in t)); cs=2L
-	Cell(p)=Tuple(floor.(Int,(p-lo)/cs))
+	lo=XT[TT[1][1]]
+	for t in TT, v in t; p=XT[v]; lo=(min(lo[1],p[1]),min(lo[2],p[2]),min(lo[3],p[3])); end
+	cs=2L
 	G=Dict{NTuple{3,Int},Vector{Int}}(); Big=Int[]
-	for (i,t) in enumerate(T)
-		a=Cell(min.(X[t[1]],X[t[2]],X[t[3]])); b=Cell(max.(X[t[1]],X[t[2]],X[t[3]]))
-		if prod(b.-a.+1)>4096                                            #a huge triangle: compare with all
+	for (i,t) in enumerate(TT)
+		p1=XT[t[1]]; p2=XT[t[2]]; p3=XT[t[3]]
+		a=CrossCell((min(p1[1],p2[1],p3[1]),min(p1[2],p2[2],p3[2]),min(p1[3],p2[3],p3[3])),lo,cs)
+		b=CrossCell((max(p1[1],p2[1],p3[1]),max(p1[2],p2[2],p3[2]),max(p1[3],p2[3],p3[3])),lo,cs)
+		if (b[1]-a[1]+1)*(b[2]-a[2]+1)*(b[3]-a[3]+1)>4096             #a huge triangle: compare with all
 			push!(Big,i); continue
 		end
-		for c in Iterators.product((a[k]:b[k] for k=1:3)...); push!(get!(G,c,Int[]),i); end
+		for c3 in a[3]:b[3], c2 in a[2]:b[2], c1 in a[1]:b[1]          #(the order of Iterators.product, as before)
+			push!(get!(()->Int[],G,(c1,c2,c3)),i)
+		end
 	end
 	Seen=Set{Tuple{Int,Int}}()
-	Test(i,j)=(i!=j && !((i,j)=minmax(i,j); (i,j) in Seen) && (push!(Seen,(i,j)); TrianglesCross(X[T[i]],X[T[j]])) && push!(Pairs,(i,j)))
-	for L2 in values(G), x=1:length(L2), y=x+1:length(L2); Test(L2[x],L2[y]); end
-	for i in Big, j in eachindex(T); Test(i,j); end
+	for L2 in values(G), x=1:length(L2), y=x+1:length(L2); CrossingPairsTest!(Pairs,Seen,XT,TT,L2[x],L2[y]); end
+	for i in Big, j in eachindex(TT); CrossingPairsTest!(Pairs,Seen,XT,TT,i,j); end
 	return Pairs
+end
+
+CrossCell(p,lo,cs)=(floor(Int,(p[1]-lo[1])/cs),floor(Int,(p[2]-lo[2])/cs),floor(Int,(p[3]-lo[3])/cs))
+
+function CrossingPairsTest!(Pairs,Seen,XT,TT,i,j)
+	i==j && return
+	(i,j)=minmax(i,j); (i,j) in Seen && return
+	push!(Seen,(i,j))
+	a=TT[i]; b=TT[j]
+	TrianglesCrossPoints(XT[a[1]],XT[a[2]],XT[a[3]],XT[b[1]],XT[b[2]],XT[b[3]]) && push!(Pairs,(i,j))
+	return
+end
+
+# the answers of CrossingPairs for the last few meshes (points and triangles compared exactly)
+const CrossingPairsMemo=Tuple{Vector{NTuple{3,Float64}},Vector{NTuple{3,Int}},Vector{Tuple{Int,Int}}}[]
+const CrossingPairsMemoLock=ReentrantLock()
+function CrossingPairsRecall(XT,TT)
+	lock(CrossingPairsMemoLock) do
+		for (X0,T0,P0) in CrossingPairsMemo
+			(isequal(T0,TT) && isequal(X0,XT)) && return P0
+		end
+		return nothing
+	end
+end
+function CrossingPairsKeep!(XT,TT,Pairs)
+	lock(CrossingPairsMemoLock) do
+		pushfirst!(CrossingPairsMemo,(XT,TT,copy(Pairs)))
+		length(CrossingPairsMemo)>4 && pop!(CrossingPairsMemo)
+	end
+	return
 end
 
 
