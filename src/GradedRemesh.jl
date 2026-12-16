@@ -34,6 +34,9 @@
 #   TidyAngle         (Rows > 1) a row of triangles behind the tip row, and the seam between the last row and
 #                     the graded inside, is tidied (step 4b) only when it has an angle below TidyAngle degrees
 #                     (default 15). The tidy-up costs ~1-3 s per row and changes nothing on a good row.
+#   PinRows           (Rows > 1, default true) a row point that falls within 0.05hf of a vertex of the input mesh takes
+#                     that vertex's position: in a propagation loop (the input is the last GradedRemesh mesh) the row
+#                     lines behind a held stretch of front then come back exactly where they were.
 #   AvoidRowsNear     (internal, set by the second pass of step 6) points near which the rows 2..Rows are left out.
 #
 # What it does:
@@ -45,15 +48,21 @@
 #     triangle on that edge, on the crack surface. Each front edge then has its own inner point,
 #     which is the rim triangle shape the stress intensity formula in StressIntensity3D needs
 #     (what CleanEdgeTris + IsosceliseEdgeTris produce on a uniform mesh).
-#     With Rows > 1 (2b) further lines of fixed points are placed at CONSTANT DEPTH k*sqrt(3)/2*hl behind
-#     the front (line k; hl the mean front edge, <= hf), evenly spaced at ~hl along each line and staggered
-#     half a spacing against the line before (GradedRemeshRowLineAtDepth), so every row is a strip of
-#     near-equilateral triangles of the same thickness all round the front.
+#     With Rows > 1 (2b) further lines of fixed points ("pseudo tip-lines") are placed at CONSTANT DEPTH
+#     k*sqrt(3)/2*hl behind the front (line k; hl the mean front edge, <= hf): one point per segment of the line
+#     before, half a spacing along (GradedRemeshRowLineAtDepth), points merged or added only where the spacing
+#     leaves 0.6-1.6 hl (tight bends). With PinRows a row point within 0.05hf of an input vertex takes its
+#     position, so in a propagation loop the rows behind a held stretch of front come back exactly.
 #  3. CGAL (cgal_tools/src/graded_remeshing.cpp in BuildCGAL): isotropic remeshing with target
 #     edge length min(h, hf + c*distance-from-front), keeping the front edges and the apex points
 #     fixed, then angle smoothing. New vertices are put back onto the input surface. Where CGAL leaves
 #     two front edges' triangles sharing an inner vertex, one gets a new inner vertex of its own
 #     (GradedRemeshOwnRimVertices), so no front point is ever dropped by the rim clean-up.
+#     3c. Rows > 1: the band between the front and the last line is rebuilt by hand, each row a strip of staggered
+#     triangles between two held lines (GradedRemeshStructuredBand, GradedRemeshZipper); CGAL's mesh is kept only
+#     inside the last line, and the small gaps between that line and CGAL's border are filled inside the line
+#     (GradedRemeshFillGaps), so the last line is held like a front. Where that cannot be done (rows thicker than
+#     a narrow part of the crack, lines that fold at a sharp wave of the front) the band is left as CGAL made it.
 #  4. Curved cracks: CGAL leaves new vertices on the input's flat facets. Every inner vertex is
 #     moved onto a smooth surface (a quadric fitted by moving least squares) through the ORIGINAL
 #     vertices. On a flat crack (all points in one plane) this would change nothing, so it is skipped.
@@ -79,7 +88,7 @@
 #  - The surface used in (4) is fitted within ~2.5 input edge lengths of each point, so the
 #    input mesh must resolve the curvature (as it does for the remeshed meshes in the loop).
 function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontCleanup=false,Rows=1,TidyAngle=15.0,
-                      HoldCorners=true,AvoidRowsNear=nothing)
+                      HoldCorners=true,PinRows=true,AvoidRowsNear=nothing)
 
 	hf<=h || error("GradedRemesh: the front size hf ($hf) must not be larger than h ($h)")
 	(Rows isa Integer && Rows>=1) || error("GradedRemesh: Rows ($Rows) must be a whole number >= 1")
@@ -152,21 +161,22 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 		c=X[first(setdiff(t,[L[k],L[mod1(k+1,length(L))]]))]
 		dot(m,c-mid)<0 && (m=-m)
 		p=GradedRemeshMLSProject(mid+sqrt(3)/2*norm(e)*m,X0,N0,R)
+		Rows>1 && PinRows && (p=GradedRemeshPin(p,X0,hf))
 		minimum(norm(p-q) for q in Placed)<0.6hf && continue
 		push!(Apex,p); push!(Placed,p); push!(Lines[li],(p,m))
 	end
-	Fixed=[GradedRemeshInsertPoint!(X,T,p) for p in Apex]
-	Lines=[[Line[k] for k in eachindex(Line) if Fixed[findfirst(q->q===Line[k][1],Apex)]>0] for Line in Lines]
+	Fixed=[GradedRemeshInsertPoint!(X,T,p;MoveVertex=Rows>1) for p in Apex]
+	RowLines=[[[X[i] for i in L],[pm[1] for pm in Lines[li]]] for (li,L) in enumerate(Loops)]   #line 0 (front), 1, ... of each loop
+	Rows>1 || (Lines=[[Line[k] for k in eachindex(Line) if Fixed[findfirst(q->q===Line[k][1],Apex)]>0] for Line in Lines])
 	Apex=Apex[Fixed.>0]; Fixed=Fixed[Fixed.>0]           #apex points that would have folded the mesh are dropped
 
 	#2b. Rows > 1: further lines of fixed points at CONSTANT DEPTH behind the front: line k (line 1 = the apex
 	#    points of step 2) at k*sqrt(3)/2*hl, hl the mean front edge length of the loop (<= hf; step 1 keeps the
-	#    original front points, so front edges can be shorter than hf), with its points evenly spaced at ~hl along
-	#    the line and staggered half a spacing against the line before (GradedRemeshRowLineAtDepth). Each row is
-	#    then a strip of near-equilateral triangles of the same thickness all round the loop, all held fixed in
-	#    step 3 (the size stays hf through them: band = Rows rows). (Before, line k had one apex point per
-	#    segment of line k-1: the rows crowded on a convex front and opened gaps on a concave one, which left
-	#    thin triangles for step 4b to tidy.) A point within 0.6hl of a point already placed is skipped, and a
+	#    original front points, so front edges can be shorter than hf), one point per segment of the line before,
+	#    staggered half a spacing against it, merged or added only where the spacing leaves 0.6-1.6 hl
+	#    (GradedRemeshRowLineAtDepth). Each row is then a strip of near-equilateral triangles of the same
+	#    thickness all round the loop, all held fixed in step 3 (the size stays hf through them: band = Rows rows)
+	#    and rebuilt as such in step 3c. A point within 0.6hl of a point already placed is skipped, and a
 	#    line shorter than 4hl (a narrow end) ends the rows of that loop. Points within (Rows+1)hf of
 	#    AvoidRowsNear (second pass of step 6) are left out.
 	for row=2:Rows
@@ -178,15 +188,16 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 			Cand=GradedRemeshRowLineAtDepth(Line,Front,row*sqrt(3)/2*hl,hl,X0,N0,R)
 			Cand===nothing && continue
 			for (p,m) in Cand
+				PinRows && (p=GradedRemeshPin(p,X0,hf))
 				minimum(norm(p-q) for q in Placed)<0.6hl && continue
 				AvoidRowsNear!==nothing && any(c->norm(p-c)<(Rows+1)*hf,AvoidRowsNear) && continue
 				push!(Placed,p); push!(Next[li],(p,m))
 			end
 		end
 		for (li,Line) in enumerate(Next)
-			ids=[GradedRemeshInsertPoint!(X,T,pm[1]) for pm in Line]
+			ids=[GradedRemeshInsertPoint!(X,T,pm[1];MoveVertex=true) for pm in Line]
 			append!(Apex,[pm[1] for (pm,i) in zip(Line,ids) if i>0]); append!(Fixed,ids[ids.>0])
-			Next[li]=Line[ids.>0]
+			push!(RowLines[li],[pm[1] for pm in Line])   #all of them: step 3c adds any that could not be inserted here
 		end
 		Lines=Next
 	end
@@ -205,6 +216,17 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 	#    edges' triangles can end up sharing an inner vertex. Give each its own (the front is not touched).
 	(P,Tout,NewApex)=GradedRemeshOwnRimVertices(P,Tout)
 	append!(Apex,NewApex)
+
+	#3c. Rows > 1: the band between the front and the last line of row points is rebuilt by hand, row by row, as a
+	#    strip of triangles between each line and the next (GradedRemeshStructuredBand): the lines are held like the
+	#    front (pseudo tip-lines), so every row, not only the tip row, is a strip of staggered near-equilateral
+	#    triangles. CGAL's mesh is kept inside the last line. Where that is not possible (a line that stops at a narrow
+	#    waist, a line left out near a small angle in the second pass of step 6, a CGAL mesh that does not end exactly on
+	#    the last line) the band is left as CGAL made it.
+	if Rows>1 && AvoidRowsNear===nothing
+		(P,Tout,BandResult)=GradedRemeshStructuredBand(P,Tout,RowLines,hf,Rows,X0,N0,R)
+		get(ENV,"GRADEDREMESH_DEBUG","")=="1" && println("GradedRemesh step 3c: ",BandResult)   #(GRADEDREMESH_DEBUG=1: why a band was not rebuilt)
+	end
 
 	#4. Every vertex that is not on the front and not an apex point goes onto the smooth surface
 	Keep=falses(size(P,1))
@@ -293,7 +315,7 @@ function GradedRemesh(Points,Triangles,h,hf,GradedRemesher;growth=1.3,FrontClean
 			Spots=GradedRemeshSmallAngleSpots(P,Tout,10.0)
 			println("GradedRemesh: Rows = $Rows gave ",join(Defects,", "),"; made again without the rows 2-$Rows near the ",
 			        length(Spots)," small angles")
-			(P2,T2)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows,TidyAngle,HoldCorners,AvoidRowsNear=Spots)
+			(P2,T2)=GradedRemesh(Points0,Triangles0,h,hf,GradedRemesher;growth,FrontCleanup,Rows,TidyAngle,HoldCorners,PinRows,AvoidRowsNear=Spots)
 			D2=GradedMeshDefects(P2,T2,hf;FrontLoops=NLoops)
 			isempty(D2) && return P2,T2
 			push!(Tries,(P2,T2,D2))
@@ -648,9 +670,11 @@ end
 # Make p a vertex of the mesh, keeping the orientation: the triangle p lies over is split into three or,
 # when p is (nearly) on one of its inner edges, the two triangles on that edge are split into two each.
 # p is only inserted where that cannot fold the mesh: it must lie over the triangle (not beyond the front
-# or past a fold), and every new triangle must face the same way as the one it came from. Otherwise
-# nothing is changed and 0 is returned (else the new vertex number).
-function GradedRemeshInsertPoint!(X,T,p)
+# or past a fold), and every new triangle must face the same way as the one it came from. When p is (nearly) on an
+# inner vertex and MoveVertex (Rows > 1), that vertex is moved to p instead (if no triangle round it turns over) and
+# its number returned.
+# Otherwise nothing is changed and 0 is returned (else the new vertex number).
+function GradedRemeshInsertPoint!(X,T,p;MoveVertex=false)
 	best=Inf; bi=0; bw=zeros(3)
 	for (k,t) in enumerate(T)
 		a,b,c=X[t[1]],X[t[2]],X[t[3]]
@@ -664,6 +688,19 @@ function GradedRemeshInsertPoint!(X,T,p)
 	t=T[bi]
 	nt=cross(X[t[2]]-X[t[1]],X[t[3]]-X[t[1]])
 	ε=0.05
+	#close to a vertex of it (a split would leave thin or turned triangles): move that inner vertex to p instead
+	if MoveVertex && maximum(bw)>0.8 && minimum(bw)>-ε
+		v=t[argmax(bw)]
+		Inc=[k for k in eachindex(T) if v in T[k]]
+		cnt=Dict{Tuple{Int,Int},Int}()
+		for k in Inc, j=1:3; e=minmax(T[k][j],T[k][mod1(j+1,3)]); cnt[e]=get(cnt,e,0)+1; end
+		if !any(c==1 && v in e for (e,c) in cnt)          #not a front point
+			Nold=[cross(X[T[k][2]]-X[T[k][1]],X[T[k][3]]-X[T[k][1]]) for k in Inc]
+			old=X[v]; X[v]=p
+			all(dot(cross(X[T[k][2]]-X[T[k][1]],X[T[k][3]]-X[T[k][1]]),n0)>0 for (k,n0) in zip(Inc,Nold)) && return v
+			X[v]=old
+		end
+	end
 	if minimum(bw)>=ε                                     #well inside: split into three
 		new=[[t[1],t[2],0],[t[2],t[3],0],[t[3],t[1],0]]
 		olds=[bi]; refs=[(nt,t[1]) for k=1:3]
@@ -751,8 +788,9 @@ end
 # direction) pairs in order round the loop): the apex point of each of its segments (equilateral height, at most
 # that of a 1.5hf segment, inward: this gives the stagger and the direction), moved to exactly `Depth` from the front
 # polyline `Front` (straight-line distance to its nearest point, on the crack surface: MLS fit X0,N0,R), three passes
-# of smoothing along the line each followed by the move back to `Depth`, then re-spaced evenly: round(length/hf)
-# points along the closed line. A point nearer another part of the front than 0.85 Depth, or not in front of its own
+# of smoothing along the line each followed by the move back to `Depth`. One point per segment of the line before
+# is kept (the stagger of a strip of equilateral triangles), with the closest points merged and points added in wide
+# gaps only where the spacing has drifted outside 0.6hf-1.6hf (tight bends). A point nearer another part of the front than 0.85 Depth, or not in front of its own
 # stretch of front (a narrow waist where two parts of the front face each other), is left out: CGAL fills the gap.
 # Returns the new line ((point, direction) pairs), or nothing when it is shorter than 4hf or not finite.
 function GradedRemeshRowLineAtDepth(Line,Front,Depth,hf,X0,N0,R)
@@ -785,22 +823,217 @@ function GradedRemeshRowLineAtDepth(Line,Front,Depth,hf,X0,N0,R)
 		Raw=[AtDepth(0.25Raw[mod1(k-1,length(Raw))]+0.5Raw[k]+0.25Raw[mod1(k+1,length(Raw))],Dirs[k]) for k in eachindex(Raw)]
 	end
 	all(p->all(isfinite,p),Raw) || return nothing
-	Seg=[norm(Raw[mod1(k+1,length(Raw))]-Raw[k]) for k in eachindex(Raw)]
-	Total=sum(Seg); Total>=4hf || return nothing
-	Count=max(round(Int,Total/hf),3); Step=Total/Count
+	Total=sum(norm(Raw[mod1(k+1,length(Raw))]-Raw[k]) for k in eachindex(Raw)); Total>=4hf || return nothing
+	#One point per segment of the line before, so the row between the two lines is a strip of staggered,
+	#near-equilateral triangles. Only where the spacing has drifted (a tight convex bend crowds the points, a
+	#concave one spreads them) is the closest pair merged (gap < 0.6hf) or a point added in the widest gap (> 1.6hf),
+	#one at a time, each new point put back at Depth.
+	Pts=copy(Raw); Dr=copy(Dirs)
+	for pass=1:2length(Raw)
+		n2=length(Pts); n2<3 && return nothing
+		Gap=[norm(Pts[mod1(k+1,n2)]-Pts[k]) for k=1:n2]
+		k=argmin(Gap)
+		if Gap[k]<0.6hf
+			j=mod1(k+1,n2); m=normalize(Dr[k]+Dr[j])
+			Pts[k]=AtDepth((Pts[k]+Pts[j])/2,m); Dr[k]=m; deleteat!(Pts,j); deleteat!(Dr,j)
+			continue
+		end
+		k=argmax(Gap)
+		Gap[k]>1.6hf || break
+		j=mod1(k+1,n2); m=normalize(Dr[k]+Dr[j])
+		insert!(Pts,k+1,AtDepth((Pts[k]+Pts[j])/2,m)); insert!(Dr,k+1,m)
+	end
 	Out=Tuple{Vector{Float64},Vector{Float64}}[]
-	k=1; Along=0.0                              #arc length at the start of segment k
-	for j=0:Count-1
-		s=j*Step
-		while Along+Seg[k]<s && k<length(Raw); Along+=Seg[k]; k+=1; end
-		f=Seg[k]>0 ? (s-Along)/Seg[k] : 0.0
-		p=(1-f)*Raw[k]+f*Raw[mod1(k+1,length(Raw))]; m=normalize((1-f)*Dirs[k]+f*Dirs[mod1(k+1,length(Dirs))])
-		q=AtDepth(p,m)
+	for (q,m) in zip(Pts,Dr)
 		c=Foot(q); v=q-c; d=norm(v)
 		(d>=0.85Depth && d>0 && dot(v/d,m)>0.5) || continue
 		push!(Out,(q,m))
 	end
 	return Out
+end
+
+# Step 3c (Rows > 1): the band between the front and the last line of row points rebuilt as strips between
+# consecutive lines. RowLines[loop] = [front points, line 1 points, ..., line Rows points] (positions, in order round
+# the loop, as placed in steps 1, 2 and 2b). CGAL's mesh is kept inside the band: the triangles with a point on lines
+# 0..Rows-1, or with a point CGAL added nearer the front than the last line (less 0.3 of a row), are removed. What is
+# left must have one border loop per front loop, all its points at about the last line's depth (it runs through the
+# last line's points, and any point CGAL added in a gap of that line); else (P,T) is returned unchanged. Row k is then
+# the strip between line k-1 and line k (GradedRemeshZipper), the last row the strip between line Rows-1 and that
+# border; points of lines 1..Rows-1 that step 2/2b could not insert are added here. Triangles are oriented as the
+# surface, and the result must be a consistently oriented sheet. Returns P, T and "rebuilt", or why not.
+function GradedRemeshStructuredBand(P,T,RowLines,hf,Rows,X0,N0,R)
+	all(RL->length(RL)==Rows+1 && all(l->length(l)>=3,RL),RowLines) || return P,T,"a line is missing"
+	n=size(P,1); Row=Dict(Int(P[i,1])=>i for i=1:n)
+	X=[Vector{Float64}(P[i,2:4]) for i=1:n]; Tv=[[Row[v] for v in t] for t in eachrow(T)]
+	tol=(1e-8*hf)^2
+	Find(p)=(d=[sum(abs2,x-p) for x in X]; j=argmin(d); d[j]<tol ? j : 0)
+	#lines 0..Rows-1: their points in X (added when step 2/2b could not insert them)
+	Idx=[[Int[] for k=0:Rows-1] for RL in RowLines]
+	InFront=falses(n)
+	for (li,RL) in enumerate(RowLines), k=0:Rows-1
+		for p in RL[k+1]
+			j=Find(p)
+			if j==0
+				k==0 && return P,T,"a front point is not in the CGAL mesh"
+				push!(X,copy(p)); push!(InFront,true); j=length(X)
+			end
+			InFront[j]=true; push!(Idx[li][k+1],j)
+		end
+		allunique(Idx[li][k+1]) || return P,T,"line $k has repeated points"
+	end
+	LastLine=[Set(filter(>(0),[Find(p) for p in RL[Rows+1]])) for RL in RowLines]
+	#the last line in order, every point in X (any CGAL did not keep is added; the gaps to CGAL's border filled below)
+	LastIdx=Vector{Vector{Int}}()
+	for RL in RowLines
+		L=Int[]
+		for p in RL[Rows+1]
+			j=Find(p)
+			j==0 && (push!(X,copy(p)); push!(InFront,false); j=length(X))
+			push!(L,j)
+		end
+		allunique(L) || return P,T,"the last line has repeated points"
+		push!(LastIdx,L)
+	end
+	Fronts=[[X[j] for j in I[1]] for I in Idx]
+	Hl=[min(hf,sum(norm(F[mod1(k+1,length(F))]-F[k]) for k in eachindex(F))/length(F)) for F in Fronts]
+	function FrontDistance(p,F)
+		best=Inf
+		for k in eachindex(F)
+			a=F[k]; b=F[mod1(k+1,length(F))]; e=b-a; L2=dot(e,e)
+			s=L2>0 ? clamp(dot(p-a,e)/L2,0.0,1.0) : 0.0
+			best=min(best,norm(p-(a+s*e)))
+		end
+		return best
+	end
+	Depth(j)=(d=[FrontDistance(X[j],F) for F in Fronts]; li=argmin(d); (d[li],li))
+	#a point CGAL added on the front side of the last line (shallower than its shallowest point) is in the band too
+	LastDepth=[minimum(FrontDistance(X[j],Fronts[li]) for j in LastIdx[li]) for li in eachindex(LastIdx)]
+	for j=1:n
+		(InFront[j] || any(j in L for L in LastLine)) && continue
+		(d,li)=Depth(j)
+		d<LastDepth[li]-0.02*sqrt(3)/2*Hl[li] && (InFront[j]=true)
+	end
+	Inner=[t for t in Tv if !any(InFront[v] for v in t)]
+	isempty(Inner) && return P,T,"nothing is left inside the rows"
+	Loops=try GradedRemeshBorderLoops(permutedims(reduce(hcat,Inner))) catch; return P,T,"the mesh inside has a broken border" end
+	length(Loops)==length(RowLines) || return P,T,"the mesh inside has $(length(Loops)) border loops, not $(length(RowLines))"
+	Inside=Vector{Vector{Int}}(undef,length(RowLines)); taken=falses(length(Loops))
+	for li in eachindex(RowLines)
+		score=[taken[k] ? -1 : count(in(LastLine[li]),L) for (k,L) in enumerate(Loops)]
+		k=argmax(score); score[k]>0 || return P,T,"no border loop inside runs along the last line of loop $li"
+		taken[k]=true; Inside[li]=Loops[k]
+		for j in Loops[k]
+			(d,lj)=Depth(j)
+			(lj==li && (Rows-0.3)*sqrt(3)/2*Hl[li]<=d<=(Rows+2)*sqrt(3)/2*Hl[li]) ||
+				return P,T,"the mesh inside does not end at the last line's depth"
+		end
+	end
+	#the way round of the kept triangles on the surface (+1: anticlockwise seen from the side the surface normal points
+	#to); the strips, built in the order of the lines (the front loop runs the same way as its triangles), must match
+	Turn(t)=dot(cross(X[t[2]]-X[t[1]],X[t[3]]-X[t[1]]),GradedRemeshSurfaceNormal((X[t[1]]+X[t[2]]+X[t[3]])/3,X0,N0,R))
+	Sense=sign(sum(sign(Turn(t)) for t in Inner))
+	Band=Vector{Vector{Int}}()
+	for (li,I) in enumerate(Idx), k=1:Rows
+		Where=Ref{Any}(nothing)
+		Strip=GradedRemeshZipper(I[k],k<Rows ? I[k+1] : LastIdx[li],X;valid=t->Sense*Turn(t)>0,where=Where)
+		Strip===nothing && return P,T,"row $k of loop $li cannot be made without a turned triangle (at $(round.(Where[][1];digits=3)))"
+		append!(Band,Strip)
+	end
+	#the last line is held like a front: where CGAL's mesh inside does not end exactly on it (a point CGAL added just
+	#inside a gap of the line, a line point CGAL left out), the small gaps between the line and CGAL's border are filled
+	for li in eachindex(LastIdx)
+		Why=Ref("")
+		Fill=GradedRemeshFillGaps(LastIdx[li],Inside[li],X;valid=t->Sense*Turn(t)>0,why=Why)
+		Fill===nothing && return P,T,"the gaps between the last line and the mesh inside cannot be filled (loop $li: $(Why[]))"
+		append!(Band,Fill)
+	end
+	New=[Inner;Band]
+	#every edge used at most once each way round (a consistently oriented sheet)
+	dir=Dict{Tuple{Int,Int},Int}()
+	for t in New, k=1:3; e=(t[k],t[mod1(k+1,3)]); dir[e]=get(dir,e,0)+1; end
+	all(==(1),values(dir)) || return P,T,"the rebuilt band is not consistently oriented"
+	Used=sort(unique(vcat(New...))); Re=Dict(v=>i for (i,v) in enumerate(Used))
+	Pn=[collect(1:length(Used)) permutedims(reduce(hcat,X[Used]))]
+	Tn=permutedims(reduce(hcat,[[Re[v] for v in t] for t in New]))
+	return Pn,Tn,"rebuilt"
+end
+
+# Step 3c: the triangles between a closed line L (the last line of row points) and the border loop B of CGAL's mesh
+# inside it, both in order the same way round (point numbers into X). B runs through most of L's points (the anchors);
+# between two anchors that follow each other on B, the stretch of L and the stretch of B form a small polygon (a point
+# CGAL added just inside L, a point of L that CGAL's mesh skipped) that is cut into triangles (ear clipping, every
+# triangle valid(t) and holding no other corner of the polygon). Nothing when B has no anchor, the anchors come in
+# another order on L, or a polygon cannot be cut.
+function GradedRemeshFillGaps(L,B,X;valid=t->true,why=Ref(""))
+	n=length(L); At=Dict(v=>k for (k,v) in enumerate(L))
+	Anchor=findall(v->haskey(At,v),B)
+	isempty(Anchor) && (why[]="no anchor"; return nothing)
+	B=circshift(B,-(Anchor[1]-1)); Anchor=findall(v->haskey(At,v),B)
+	Out=Vector{Vector{Int}}()
+	Inside(p,a,b,c)=begin
+		nrm=cross(b-a,c-a); A2=dot(nrm,nrm); A2>0 || return false
+		q=p-dot(p-a,nrm)/A2*nrm
+		u=dot(cross(c-b,q-b),nrm)/A2; v=dot(cross(a-c,q-c),nrm)/A2
+		u>1e-12 && v>1e-12 && 1-u-v>1e-12
+	end
+	Steps=0
+	for (k,ja) in enumerate(Anchor)
+		jb=k<length(Anchor) ? Anchor[k+1] : length(B)+1
+		a=B[ja]; b=B[mod1(jb,length(B))]
+		ka=At[a]; kb=At[b]; step=mod(kb-ka,n); (k==length(Anchor) && length(Anchor)==1) && (step=n)
+		step==0 && length(Anchor)>1 && (why[]="anchor repeated"; return nothing)
+		Steps+=step
+		Lpath=[L[mod1(ka+i,n)] for i=0:step]
+		Bpath=B[ja+1:jb-1]
+		(length(Lpath)==2 && isempty(Bpath)) && continue
+		Poly=[Lpath;reverse(Bpath)]
+		while length(Poly)>3
+			found=false
+			for i in eachindex(Poly)
+				t=[Poly[mod1(i-1,length(Poly))],Poly[i],Poly[mod1(i+1,length(Poly))]]
+				valid(t) || continue
+				any(Inside(X[v],X[t[1]],X[t[2]],X[t[3]]) for v in Poly if !(v in t)) && continue
+				push!(Out,t); deleteat!(Poly,i); found=true; break
+			end
+			found || (why[]="no ear in a polygon of $(length(Poly)) at $(round.(X[Poly[1]];digits=3)) (L path $(length(Lpath)), B path $(length(Bpath)))"; return nothing)
+		end
+		length(Poly)==3 && (valid(Poly) || (why[]="turned triangle at $(round.(X[Poly[1]];digits=3)) (L path $(length(Lpath)), B path $(length(Bpath)))"; return nothing); push!(Out,copy(Poly)))
+	end
+	Steps==n || (why[]="anchors go round $(Steps/n) times"; return nothing)
+	return Out
+end
+
+# The strip of triangles between two closed lines of points A (outer) and B (inner), both in order the same way round
+# (point numbers into X): starting at A[1] and the point of B nearest it, each step adds the triangle that closes on
+# the shorter of the two possible new edges (A[i+1]-B[j] or A[i]-B[j+1]), until both lines have gone round once.
+# For staggered lines (one B point per A segment) this gives the alternating up and down triangles of the row.
+# valid(t): whether a triangle faces the right way; where the shorter edge would give a turned triangle (the lines
+# converge or diverge, e.g. in a concave bay of the front) the other is taken; nothing when neither is valid.
+function GradedRemeshZipper(A,B,X;valid=t->true,where=Ref{Any}(nothing))
+	n=length(A); m=length(B)
+	j0=argmin([norm(X[b]-X[A[1]]) for b in B]); B=circshift(B,-(j0-1))
+	Out=Vector{Vector{Int}}(); i=0; j=0
+	while i<n || j<m
+		a=A[mod1(i+1,n)]; a2=A[mod1(i+2,n)]; b=B[mod1(j+1,m)]; b2=B[mod1(j+2,m)]
+		ta=[a,a2,b]; tb=[a,b2,b]
+		oka=i<n && valid(ta); okb=j<m && valid(tb)
+		(oka || okb) || (where[]=(X[a],X[a2],X[b],X[b2]); return nothing)
+		if oka && (!okb || norm(X[a2]-X[b])<=norm(X[a]-X[b2]))
+			push!(Out,ta); i+=1
+		else
+			push!(Out,tb); j+=1
+		end
+	end
+	return Out
+end
+
+# Rows > 1, PinRows: a row point within 0.05hf of a vertex of the input mesh is put on that vertex. In a propagation
+# loop the input is the last GradedRemesh mesh, so where the front was held its row lines come back exactly where they
+# were (otherwise they could shift by ~1e-2 hf: the row depth follows the mean front edge, which changes as the front
+# grows elsewhere); a new front point moves its rows as usual.
+function GradedRemeshPin(p,X0,hf)
+	d=vec(sum((X0.-p').^2,dims=2)); j=argmin(d)
+	return d[j]<(0.05hf)^2 ? Vector{Float64}(X0[j,:]) : p
 end
 
 # True when all the points (rows of X) lie in one plane (to rounding): the crack is flat and the MLS projection of
