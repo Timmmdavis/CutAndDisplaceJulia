@@ -796,13 +796,18 @@ end
 function GradedRemeshRowLineAtDepth(Line,Front,Depth,hf,X0,N0,R)
 	n=length(Line)
 	function Foot(p)                          #nearest point of the closed front polyline
-		best=Inf; q=Front[1]
+		# feet within 1e-9 (relative) of the nearest are a tie and are averaged: a staggered row point lies on the
+		# bisector of a front vertex, both segments are then equally near and round-off picked one (the mesh changed
+		# with a rotation, the loop's start vertex or 1e-12 noise)
+		best=Inf; feet=Vector{Vector{Float64}}()
 		for k in eachindex(Front)
 			a=Front[k]; b=Front[mod1(k+1,length(Front))]; e=b-a; L2=dot(e,e)
 			s=L2>0 ? clamp(dot(p-a,e)/L2,0.0,1.0) : 0.0
-			c=a+s*e; d=norm(p-c); d<best && (best=d; q=c)
+			c=a+s*e; d=norm(p-c)
+			if d<best*(1-1e-9); best=d; feet=[c]
+			elseif d<=best*(1+1e-9); push!(feet,c); best=min(best,d); end
 		end
-		return q
+		return sum(feet)/length(feet)
 	end
 	function AtDepth(p,m)
 		q=Foot(p); v=p-q; d=norm(v)
